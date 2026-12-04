@@ -41,6 +41,7 @@ Lokal: `make packages` baut mit der Version aus `VERSION`; `make packages VERSIO
 | `gatecontrol-agent_{amd64,arm64,armhf}.deb`, `gatecontrol-agent_{x86_64,aarch64}.pkg.tar.zst`, `gatecontrol-agent_{x86_64,aarch64}.rpm` | dieselben Pakete ohne Versionsnummer |
 | `PKGBUILD`, `gatecontrol-agent.install` | für das AUR (baut aus dem Quell-Tarball des Tags) |
 | `SHA256SUMS` | Prüfsummen aller Dateien (`sha256sum -c --ignore-missing SHA256SUMS`) |
+| `<datei>.sha256` | je Release-Datei (auch zu `SHA256SUMS`) eine Zeile `<hex>  <name>` im sha256sum-Format (`sha256sum -c <datei>.sha256`) |
 
 Feste Links auf die neueste Version · fixed links to the newest version:
 

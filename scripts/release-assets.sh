@@ -5,6 +5,9 @@
 #                    always gives the newest release (gatecontrol-agent_amd64.deb, …_x86_64.rpm, …)
 #   <dist>/aur/      PKGBUILD (pkgver of this release) and gatecontrol-agent.install for the AUR
 #   <dist>/SHA256SUMS over all of them (flat names, as they appear on the release page)
+#   <file>.sha256    next to every release file (SHA256SUMS included), one line in sha256sum
+#                    format "<hex>  <name>" (name without path), as the Android and plugin
+#                    releases publish theirs
 # Fails when a package is missing, so the release never goes out half.
 set -euo pipefail
 version="${1:?usage: release-assets.sh <version> [dist]}"
@@ -40,5 +43,11 @@ grep -qx "pkgver=${version}" "$dist/aur/PKGBUILD"
   (cd aur && sha256sum -- *)
 ) > "$dist/SHA256SUMS.tmp"
 mv "$dist/SHA256SUMS.tmp" "$dist/SHA256SUMS"
+
+# After SHA256SUMS, so it lists only the release files themselves.
+rm -f "$dist"/*.sha256
+for f in "$dist"/*.deb "$dist"/*.pkg.tar.zst "$dist"/*.rpm "$dist"/latest/* "$dist"/aur/* "$dist/SHA256SUMS"; do
+  (cd "$(dirname "$f")" && name="$(basename "$f")" && sha256sum -- "$name" > "$name.sha256")
+done
 echo "release assets for ${version} ready in ${dist}:"
 cat "$dist/SHA256SUMS"
