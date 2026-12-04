@@ -7,8 +7,8 @@
 #   release  version from the file VERSION: 0.0.0 → 1.0.0 (first release), feat → minor, else patch.
 #            VERSION and CHANGELOG.md (the hand-written [Unreleased] block becomes the version) go into
 #            the commit "chore: bump version to X.Y.Z"; then make packages, SHA256SUMS, PKGBUILD for
-#            the AUR and a copy of every package under a name without the version
-#            (scripts/release-assets.sh). Only then the bump is pushed to main and tagged vX.Y.Z,
+#            the AUR, a copy of every package under a name without the version and a <file>.sha256
+#            next to every release file (scripts/release-assets.sh). Only then the bump is pushed to main and tagged vX.Y.Z,
 #            and the GitHub release is created with all files. releases/latest/download/<name>
 #            therefore always gives the newest package, e.g. gatecontrol-agent_amd64.deb.
 #   apt-archive  signed apt archive from the .deb files, as an artifact only (not published).
@@ -252,6 +252,8 @@ jobs:
             dist/aur/PKGBUILD
             dist/aur/gatecontrol-agent.install
             dist/SHA256SUMS
+            dist/*.sha256
+            dist/aur/*.sha256
           fail_on_unmatched_files: true
 
   apt-archive:
