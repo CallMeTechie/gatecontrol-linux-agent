@@ -4,7 +4,7 @@ Releases entstehen automatisch beim Merge auf `main` (`.github/workflows/release
 `[Unreleased]` wird dabei zur Version. · Releases are made automatically on a merge to `main`; the
 `[Unreleased]` section then becomes the version.
 
-## [Unreleased]
+## [1.1.0] — 2026-12-16
 
 * **GateControl-Schlüssel im Fernzugriff:** Ein kleiner Root-Helfer (`gatecontrol-agent-ssh.path` →
   `gatecontrol-agent-ssh.service`, `gatecontrol-agent apply-ssh`, ohne Netz) schreibt GateControls Zeile in
