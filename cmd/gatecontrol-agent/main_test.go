@@ -90,3 +90,60 @@ func TestRenderStatus(t *testing.T) {
 		}
 	}
 }
+
+type fakeSys struct {
+	hostSystem
+	created []string
+}
+
+func (f *fakeSys) CreateAccount(_ context.Context, name string, sudo bool) error {
+	f.created = append(f.created, name+map[bool]string{true: "+sudo", false: ""}[sudo])
+	return nil
+}
+
+func TestSSHAccountsCommands(t *testing.T) {
+	a, o, _ := testApp(t, "de", 1000)
+	ctx := context.Background()
+	if code := a.exitCode(a.main(ctx, []string{"ssh", "allow", "wartung"})); code != exitUsage {
+		t.Fatalf("allow without root: exit %d", code)
+	}
+	a.uid = 0
+	for _, args := range [][]string{{"ssh", "allow", "root"}, {"ssh", "allow", "gatecontrol"}, {"ssh", "allow", "../x"}, {"ssh"}, {"ssh", "bogus"},
+		{"ssh", "account", "create", "root"}, {"ssh", "account", "create", "Bad Name"}, {"ssh", "account", "create", "gatecontrol"}} {
+		if code := a.exitCode(a.main(ctx, args)); code != exitUsage {
+			t.Errorf("%v: exit %d", args, code)
+		}
+	}
+	if code := a.exitCode(a.main(ctx, []string{"ssh", "accounts"})); code != exitOK || !strings.Contains(o.String(), "Kein Konto freigegeben") {
+		t.Fatalf("exit %d %s", code, o.String())
+	}
+	fs := &fakeSys{}
+	a.sys = fs
+	if code := a.exitCode(a.main(ctx, []string{"ssh", "account", "create", "gcwart", "--sudo"})); code != exitOK || len(fs.created) != 1 || fs.created[0] != "gcwart+sudo" {
+		t.Fatalf("exit %d %v", code, fs.created)
+	}
+	if code := a.exitCode(a.main(ctx, []string{"ssh", "account", "create"})); code != exitOK || fs.created[1] != "gcwartung" {
+		t.Fatalf("exit %d %v", code, fs.created)
+	}
+	if !strings.Contains(o.String(), "ohne Passwort, ohne sudo") || !strings.Contains(o.String(), "sudo gatecontrol-agent ssh allow gcwartung") {
+		t.Fatal(o.String())
+	}
+}
+
+func TestRenderStatusApplied(t *testing.T) {
+	a, o, _ := testApp(t, "de", 0)
+	now := time.Now()
+	s := agent.Status{Version: "1.1.0", Since: now, Name: "werkstatt", ShareMode: "code", Confirm: "ask",
+		SSH: agent.SSHInfo{Offered: true, User: "wartung", Helper: true, KeyMode: "core", From: "10.8.0.1",
+			Applied: []string{"SHA256:Xk3vAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAq9A"}}}
+	a.renderStatus(s, now)
+	if !strings.Contains(o.String(), "als wartung · GateControl-Schlüssel SHA256:Xk3v…q9A eingetragen · nur von 10.8.0.1") {
+		t.Fatal(o.String())
+	}
+	o.Reset()
+	s.SSH.Applied, s.SSH.Error = nil, "account_not_allowed"
+	a.renderStatus(s, now)
+	if !strings.Contains(o.String(), "nicht freigegeben") {
+		t.Fatal(o.String())
+	}
+}

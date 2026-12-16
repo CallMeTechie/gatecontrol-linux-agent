@@ -356,3 +356,16 @@ func (s *System) UFWActive() bool {
 	b, err := os.ReadFile(s.path("etc/ufw/ufw.conf"))
 	return err == nil && regexp.MustCompile(`(?m)^ENABLED=yes`).Match(b)
 }
+
+// SSHHelperUnit is the path unit of the root helper that writes GateControl's SSH line.
+const SSHHelperUnit = "gatecontrol-agent-ssh.path"
+
+// SSHHelperInstalled: the package brought the root helper (or an administrator installed it).
+func (s *System) SSHHelperInstalled() bool {
+	for _, d := range []string{"usr/lib/systemd/system", "lib/systemd/system", "etc/systemd/system"} {
+		if _, err := os.Stat(s.path(filepath.Join(d, SSHHelperUnit))); err == nil {
+			return true
+		}
+	}
+	return false
+}

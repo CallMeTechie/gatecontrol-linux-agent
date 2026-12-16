@@ -4,6 +4,10 @@
 //	/var/lib/gatecontrol-agent/token      the app token, nothing else                       gatecontrol 0600
 //	/var/lib/gatecontrol-agent/wg.json    WireGuard: private key, address, peer, hash       gatecontrol 0600
 //	/var/lib/gatecontrol-agent/state.json device id, peer id, last report (no secret)       gatecontrol 0600
+//	/etc/gatecontrol-agent/ssh-accounts   accounts the SSH line may go to (sudo … ssh allow) root:gatecontrol 0640
+//	/var/lib/gatecontrol-agent/ssh.want   the service's SSH wish for the root helper          gatecontrol 0640
+//	/var/lib/gatecontrol-agent/ssh.apply  flag: the helper should apply the wish (path unit) gatecontrol 0600
+//	/var/lib/gatecontrol-agent/ssh.status what the helper wrote (no secret)                  root 0644
 //
 // Paths can be moved with GATECONTROL_AGENT_ETC / GATECONTROL_AGENT_STATE (tests, packaging checks).
 package config
@@ -45,6 +49,18 @@ func (p Paths) TokenFile() string { return filepath.Join(p.State, "token") }
 func (p Paths) WGFile() string    { return filepath.Join(p.State, "wg.json") }
 func (p Paths) StateFile() string { return filepath.Join(p.State, "state.json") }
 func (p Paths) Socket() string    { return filepath.Join(p.Run, "agent.sock") }
+
+// SSHAccounts is the local list of accounts GateControl's SSH line may go to (root only).
+func (p Paths) SSHAccounts() string { return filepath.Join(p.Etc, "ssh-accounts") }
+
+// SSHWant is the wish of the service for the root helper.
+func (p Paths) SSHWant() string { return filepath.Join(p.State, "ssh.want") }
+
+// SSHApply is the flag that starts the root helper (gatecontrol-agent-ssh.path).
+func (p Paths) SSHApply() string { return filepath.Join(p.State, "ssh.apply") }
+
+// SSHStatus is what the root helper wrote.
+func (p Paths) SSHStatus() string { return filepath.Join(p.State, "ssh.status") }
 
 // WG modes.
 const (
@@ -177,12 +193,27 @@ type WG struct {
 	Hash         string `json:"hash"`
 }
 
+// SSHWish is the SSH switch of the plugin (Fernzugriff › device › "Wartung mit GateControl-Schlüssel").
+type SSHWish struct {
+	On      bool   `json:"on"`
+	Account string `json:"account,omitempty"`
+}
+
+// SSH sources: who switched SSH last (the last change wins).
+const (
+	SSHByLocal  = "local"  // sudo gatecontrol-agent share ssh …
+	SSHByRemote = "remote" // the switch in the plugin
+)
+
 // State is state.json (no secret).
 type State struct {
 	PeerID   int    `json:"peerId"`
 	PeerName string `json:"peerName,omitempty"`
 	DeviceID int    `json:"deviceId,omitempty"`
 	LastSeq  int64  `json:"lastSeq,omitempty"`
+	// SSHRemote is the last switch of the plugin seen, SSHSource who switched last.
+	SSHRemote *SSHWish `json:"sshRemote,omitempty"`
+	SSHSource string   `json:"sshSource,omitempty"`
 }
 
 // ErrNotEnrolled: no token on disk.
@@ -303,10 +334,11 @@ func (s Store) LoadState() (*State, error) {
 // SaveState writes state.json (0600).
 func (s Store) SaveState(st *State) error { return writeJSON(s.P.StateFile(), st, 0o600) }
 
-// RemoveAll removes token, wg.json, state.json and agent.json.
+// RemoveAll removes token, wg.json, state.json, agent.json and the SSH wish and status (the local list of
+// accounts stays: it is the decision of the machine's administrator).
 func (s Store) RemoveAll() error {
 	var errs []error
-	for _, f := range []string{s.P.TokenFile(), s.P.WGFile(), s.P.StateFile(), s.P.AgentFile()} {
+	for _, f := range []string{s.P.TokenFile(), s.P.WGFile(), s.P.StateFile(), s.P.AgentFile(), s.P.SSHWant(), s.P.SSHApply(), s.P.SSHStatus()} {
 		if err := os.Remove(f); err != nil && !errors.Is(err, os.ErrNotExist) {
 			errs = append(errs, err)
 		}

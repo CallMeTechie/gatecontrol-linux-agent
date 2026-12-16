@@ -20,7 +20,8 @@ A specific version: take the file with the version number from the releases page
 Releases are made automatically on every merge to `main` ([RELEASE.md](RELEASE.md)).
 
 The package creates the account `gatecontrol`, the directories `/etc/gatecontrol-agent` and
-`/var/lib/gatecontrol-agent` and the service `gatecontrol-agent.service` (it starts after the set-up).
+`/var/lib/gatecontrol-agent`, the service `gatecontrol-agent.service` (it starts after the set-up) and the small
+root helper `gatecontrol-agent-ssh.path` (writes the SSH line, see section 3).
 
 ## 2. Set up
 
@@ -34,11 +35,40 @@ VPN network** – no default route, no DNS.
 
 ## 3. Share SSH
 
-`sudo gatecontrol-agent share ssh --as alice --tmux` — GateControl makes a key of its own for this device (the
-private half stays in the server's vault); the agent adds the public half to `~alice/.ssh/authorized_keys`, valid
-only from the server (`from="10.8.0.1"`), without forwarding. `--install-tmux` installs tmux when missing.
-`root` cannot be shared. `share ssh off` takes the share and the key back. The host key is reported at sign-up and
-pinned by GateControl, so the first connection is checked already.
+`sudo gatecontrol-agent share ssh --as alice --tmux` — the agent adds GateControl's public key to
+`~alice/.ssh/authorized_keys`, valid only from the server, without forwarding and without `~/.ssh/rc`:
+`from="10.8.0.1",no-agent-forwarding,no-X11-forwarding,no-port-forwarding,no-user-rc ssh-ed25519 … gatecontrol-agent:<device>`.
+The key is the **GateControl key** of the server's settings (when an administrator switched on “Also use in remote
+access”) or a **device key** for this computer only; the private half always stays on the server. Own lines stay
+as they are; symbolic links and files of other accounts are refused. `share ssh --as` releases the account at the
+same time (below). `--install-tmux` installs tmux when missing. `root` can never be shared. `share ssh off` takes
+the share and the key back. The host key is reported at sign-up and pinned by GateControl, so the first connection
+is checked already.
+
+**Maintenance with the GateControl key, switch in Remote access.** An administrator can switch SSH on in Remote
+access as well (device › “Maintenance with the GateControl key”, with a choice of account) – but **only for accounts
+released at this computer**:
+
+```
+sudo gatecontrol-agent ssh account create wartung     # optional: a maintenance account of its own
+sudo gatecontrol-agent ssh allow wartung              # release it (list: gatecontrol-agent ssh accounts)
+sudo gatecontrol-agent ssh disallow wartung           # take it back: the line goes at once
+```
+
+`ssh account create [<account>]` (default `gcwartung`) makes an account without a password and **without sudo**
+(sign-in by key only); `--sudo` gives it sudo without a password – whoever signs in is root then. The list lives in
+`/etc/gatecontrol-agent/ssh-accounts` (only root writes it). The **last change wins**: `share ssh …` here counts
+until somebody changes the switch in Remote access, and the other way round. When GateControl changes its key, the
+heartbeat brings both keys and the agent adds them by itself (two lines, same comment), after the change only the
+new one. The heartbeat reports the fingerprint added, the released accounts and, as before, the host key. Switching
+off (in Remote access, here, by changing the account or `unenroll`) removes the line. Code or confirmation at the
+device still apply.
+
+How it is written: the service runs without root and without access to `/home` on purpose; it only writes a wish
+(`/var/lib/gatecontrol-agent/ssh.want`, JSON). The root helper `gatecontrol-agent-ssh.service` (started by
+`gatecontrol-agent-ssh.path`, no network) never reads it as shell code, checks everything again (only `ssh-ed25519`,
+at most two keys, sender in the VPN, account on the list, never root) and writes the result to `ssh.status`; anything
+invalid switches the line off. Log: `journalctl -u gatecontrol-agent-ssh`.
 
 ## 4. Share the desktop
 
@@ -73,8 +103,8 @@ session for exactly one address (≤ 8 h), everything else on those ports from t
 
 ## 8. Sign off
 
-`sudo gatecontrol-agent unenroll` signs off at the plugin and removes interface, firewall table, the SSH key and all
-files. Also lock the device under **My devices** so its token becomes invalid.
+`sudo gatecontrol-agent unenroll` signs off at the plugin and removes interface, firewall table, GateControl's SSH
+lines from every released account and all files (the list of released accounts stays). Also lock the device under **My devices** so its token becomes invalid.
 
 ## 9. Errors
 

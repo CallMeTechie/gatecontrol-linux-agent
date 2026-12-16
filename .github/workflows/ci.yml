@@ -71,6 +71,8 @@ jobs:
           deb=$(ls dist/*.deb)
           dpkg-deb --info "$deb"
           dpkg-deb --contents "$deb" | grep -q './usr/lib/systemd/system/gatecontrol-agent.service'
+          dpkg-deb --contents "$deb" | grep -q './usr/lib/systemd/system/gatecontrol-agent-ssh.path'
+          dpkg-deb --contents "$deb" | grep -q './usr/lib/systemd/system/gatecontrol-agent-ssh.service'
       - uses: actions/upload-artifact@v4
         with:
           name: packages-${{ matrix.goarch }}
@@ -89,6 +91,8 @@ jobs:
         run: |
           sudo install -Dm755 /bin/true /usr/bin/gatecontrol-agent
           systemd-analyze verify packaging/systemd/gatecontrol-agent.service
-          sudo cp packaging/systemd/gatecontrol-agent.service /etc/systemd/system/
+          systemd-analyze verify packaging/systemd/gatecontrol-agent-ssh.service packaging/systemd/gatecontrol-agent-ssh.path
+          sudo cp packaging/systemd/gatecontrol-agent.service packaging/systemd/gatecontrol-agent-ssh.service packaging/systemd/gatecontrol-agent-ssh.path /etc/systemd/system/
           sudo systemctl daemon-reload
           systemd-analyze security gatecontrol-agent.service --no-pager || true
+          systemd-analyze security gatecontrol-agent-ssh.service --no-pager || true

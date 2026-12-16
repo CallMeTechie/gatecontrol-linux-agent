@@ -1,0 +1,37 @@
+[Unit]
+Description=GateControl agent: write GateControl's SSH line for a released account (root helper)
+Documentation=https://github.com/CallMeTechie/gatecontrol-linux-agent/blob/main/docs/HANDBUCH.md
+After=local-fs.target
+
+[Service]
+# Reads /var/lib/gatecontrol-agent/ssh.want (JSON, checked strictly), writes only GateControl's lines
+# (comment gatecontrol-agent:<id>) in ~/.ssh/authorized_keys of an account of /etc/gatecontrol-agent/ssh-accounts
+# — never root — and the result to /var/lib/gatecontrol-agent/ssh.status.
+Type=oneshot
+ExecStart=/usr/bin/gatecontrol-agent apply-ssh
+TimeoutStartSec=1min
+# root, but only what writing a file of another account needs
+CapabilityBoundingSet=CAP_CHOWN CAP_DAC_OVERRIDE CAP_DAC_READ_SEARCH CAP_FOWNER
+NoNewPrivileges=yes
+UMask=0022
+# /usr, /boot and /etc read-only; homes stay writable (they may live outside /home)
+ProtectSystem=full
+PrivateNetwork=yes
+RestrictAddressFamilies=AF_UNIX
+PrivateTmp=yes
+PrivateDevices=yes
+ProtectKernelModules=yes
+ProtectKernelTunables=yes
+ProtectKernelLogs=yes
+ProtectControlGroups=yes
+ProtectClock=yes
+ProtectHostname=yes
+LockPersonality=yes
+MemoryDenyWriteExecute=yes
+RestrictRealtime=yes
+RestrictSUIDSGID=yes
+RestrictNamespaces=yes
+SystemCallArchitectures=native
+SystemCallFilter=@system-service
+SystemCallFilter=~@resources @mount @swap @reboot @module @raw-io @clock @debug @cpu-emulation @obsolete
+Environment=GATECONTROL_AGENT_LOG=info

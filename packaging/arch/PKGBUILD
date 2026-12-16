@@ -36,6 +36,8 @@ package() {
   cd "gatecontrol-linux-agent-$pkgver"
   install -Dm755 gatecontrol-agent "$pkgdir/usr/bin/gatecontrol-agent"
   install -Dm644 packaging/systemd/gatecontrol-agent.service "$pkgdir/usr/lib/systemd/system/gatecontrol-agent.service"
+  install -Dm644 packaging/systemd/gatecontrol-agent-ssh.path "$pkgdir/usr/lib/systemd/system/gatecontrol-agent-ssh.path"
+  install -Dm644 packaging/systemd/gatecontrol-agent-ssh.service "$pkgdir/usr/lib/systemd/system/gatecontrol-agent-ssh.service"
   install -Dm644 packaging/sysusers.conf "$pkgdir/usr/lib/sysusers.d/gatecontrol-agent.conf"
   install -Dm644 packaging/tmpfiles.conf "$pkgdir/usr/lib/tmpfiles.d/gatecontrol-agent.conf"
   install -Dm644 README.md "$pkgdir/usr/share/doc/$pkgname/README.md"

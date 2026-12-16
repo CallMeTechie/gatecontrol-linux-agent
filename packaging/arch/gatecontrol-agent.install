@@ -1,8 +1,13 @@
 post_install() {
+  systemctl daemon-reload >/dev/null 2>&1 || true
+  # the root helper that writes GateControl's SSH line (only on the service's wish)
+  systemctl enable --now gatecontrol-agent-ssh.path >/dev/null 2>&1 || true
   echo "gatecontrol-agent: set up with  sudo gatecontrol-agent enroll https://<server> <code>"
 }
 
 post_upgrade() {
+  systemctl daemon-reload >/dev/null 2>&1 || true
+  systemctl enable --now gatecontrol-agent-ssh.path >/dev/null 2>&1 || true
   if [ -s /var/lib/gatecontrol-agent/token ]; then
     systemctl try-restart gatecontrol-agent.service >/dev/null 2>&1 || true
   fi
@@ -10,5 +15,6 @@ post_upgrade() {
 
 pre_remove() {
   systemctl disable --now gatecontrol-agent.service >/dev/null 2>&1 || true
+  systemctl disable --now gatecontrol-agent-ssh.path gatecontrol-agent-ssh.service >/dev/null 2>&1 || true
   nft delete table inet gatecontrol >/dev/null 2>&1 || true
 }

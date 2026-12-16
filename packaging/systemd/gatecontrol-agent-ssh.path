@@ -1,0 +1,11 @@
+[Unit]
+Description=GateControl agent: apply the SSH wish of the service (root helper)
+Documentation=https://github.com/CallMeTechie/gatecontrol-linux-agent/blob/main/docs/HANDBUCH.md
+
+[Path]
+# The service (account gatecontrol, no root) writes ssh.want and then this flag; the helper removes it first.
+PathExists=/var/lib/gatecontrol-agent/ssh.apply
+Unit=gatecontrol-agent-ssh.service
+
+[Install]
+WantedBy=multi-user.target
