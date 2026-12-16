@@ -23,13 +23,14 @@ import (
 	"github.com/CallMeTechie/gatecontrol-linux-agent/internal/detect"
 	"github.com/CallMeTechie/gatecontrol-linux-agent/internal/fw"
 	"github.com/CallMeTechie/gatecontrol-linux-agent/internal/logx"
+	"github.com/CallMeTechie/gatecontrol-linux-agent/internal/sshhelper"
 	"github.com/CallMeTechie/gatecontrol-linux-agent/internal/sshkeys"
 	"github.com/CallMeTechie/gatecontrol-linux-agent/internal/version"
 	"github.com/CallMeTechie/gatecontrol-linux-agent/internal/wg"
 )
 
 // ServiceAccount runs the service.
-const ServiceAccount = "gatecontrol"
+const ServiceAccount = sshkeys.ServiceAccount
 
 // system is what the commands do to the machine (tests replace it).
 type system interface {
@@ -40,6 +41,7 @@ type system interface {
 	Detect() *detect.System
 	RemoveInterface(iface string) error
 	QuickFile(iface string) string
+	CreateAccount(ctx context.Context, name string, sudo bool) error
 }
 
 type hostSystem struct{}
@@ -86,6 +88,55 @@ func (hostSystem) Detect() *detect.System { return detect.Host() }
 func (hostSystem) RemoveInterface(iface string) error { return wg.Remove(iface) }
 
 func (hostSystem) QuickFile(iface string) string { return "/etc/wireguard/" + iface + ".conf" }
+
+// CreateAccount makes a maintenance account: a home, bash, no valid password ('*': only keys, not
+// "locked" for sshd), sudo only on request (then without a password, checked with visudo).
+func (hostSystem) CreateAccount(ctx context.Context, name string, sudo bool) error {
+	if !sshkeys.ValidName(name) || name == "root" || name == ServiceAccount {
+		return errors.New("invalid account name")
+	}
+	shell := "/bin/bash"
+	if _, err := os.Stat(shell); err != nil {
+		shell = "/bin/sh"
+	}
+	run := func(prog string, args ...string) error {
+		cmd := exec.CommandContext(ctx, prog, args...) // #nosec G204 -- fixed programs, checked name
+		cmd.Stdout, cmd.Stderr = io.Discard, os.Stderr
+		return cmd.Run()
+	}
+	if err := run("useradd", "--create-home", "--shell", shell, "--comment", "GateControl maintenance", name); err != nil {
+		return fmt.Errorf("useradd: %w", err)
+	}
+	if err := run("usermod", "--password", "*", name); err != nil {
+		return fmt.Errorf("usermod: %w", err)
+	}
+	if !sudo {
+		return nil
+	}
+	for _, g := range []string{"sudo", "wheel"} {
+		if _, err := user.LookupGroup(g); err == nil {
+			if err := run("usermod", "--append", "--groups", g, name); err != nil {
+				return fmt.Errorf("usermod: %w", err)
+			}
+			break
+		}
+	}
+	if fi, err := os.Stat("/etc/sudoers.d"); err != nil || !fi.IsDir() {
+		return errors.New("no /etc/sudoers.d")
+	}
+	f := "/etc/sudoers.d/gatecontrol-agent-" + name
+	line := "# GateControl agent: maintenance account (sudo gatecontrol-agent ssh account create --sudo)\n" + name + " ALL=(ALL:ALL) NOPASSWD: ALL\n"
+	if err := config.WriteFileAtomic(f, []byte(line), 0o440); err != nil {
+		return err
+	}
+	if have("visudo") {
+		if err := run("visudo", "-cqf", f); err != nil {
+			_ = os.Remove(f)
+			return errors.New("visudo refused the sudo rule")
+		}
+	}
+	return nil
+}
 
 // normalizeCode accepts the setup code as typed (lower case, spaces, no dashes).
 func normalizeCode(s string) (string, bool) {
@@ -346,6 +397,20 @@ func (a *app) renderStatus(s agent.Status, now time.Time) {
 	ssh := a.onOff(s.SSH.Offered)
 	if s.SSH.Offered {
 		ssh += " · " + a.t("als ", "as ") + s.SSH.User
+		if len(s.SSH.Applied) > 0 {
+			fps := make([]string, len(s.SSH.Applied))
+			for i, fp := range s.SSH.Applied {
+				fps[i] = shortFP(fp)
+			}
+			ssh += " · " + a.keyName(s.SSH.KeyMode, false) + " " + strings.Join(fps, ", ") + a.t(" eingetragen", " added")
+			if s.SSH.From != "" {
+				ssh += " · " + a.t("nur von ", "only from ") + s.SSH.From
+			}
+		} else if s.SSH.Error != "" {
+			ssh += " · " + a.t("Schlüssel nicht eingetragen: ", "key not added: ") + a.sshError(s.SSH.Error)
+		} else if s.SSH.Helper {
+			ssh += " · " + a.t("Schlüssel noch nicht eingetragen", "key not added yet")
+		}
 		if s.SSH.Tmux.Available {
 			ssh += " · tmux " + s.SSH.Tmux.Version
 		} else {
@@ -374,6 +439,15 @@ func (a *app) renderStatus(s agent.Status, now time.Time) {
 	for _, r := range s.Requests {
 		fmt.Fprintf(a.out, "  %s %s: %s %s (%s) – sudo gatecontrol-agent allow %s\n", a.t("Anfrage", "Request"), r.ID, r.From, r.Kind, r.Mode, r.ID)
 	}
+}
+
+// shortFP shows SHA256:Xk3vAbc…q9A short (as in the plugin).
+func shortFP(fp string) string {
+	r := []rune(fp)
+	if len(r) <= 18 {
+		return fp
+	}
+	return string(r[:11]) + "…" + string(r[len(r)-3:])
 }
 
 // spaced shows 482-913-075 as 482 913 075.
@@ -465,6 +539,10 @@ func (a *app) share(ctx context.Context, args []string) error {
 		if _, err := sshkeys.Lookup(*as); err != nil {
 			return fail(exitUsage, err.Error())
 		}
+		// sharing an account here releases it at once (the switch in Fernzugriff may choose it)
+		if err := a.allowAccount(*as); err != nil {
+			return err
+		}
 		if *install && !a.sys.Detect().TmuxOf(ctx).Available {
 			if err := a.sys.InstallTmux(ctx); err != nil {
 				fmt.Fprintln(a.errw, a.t("tmux nicht installiert: ", "tmux not installed: ")+err.Error())
@@ -509,12 +587,12 @@ func (a *app) share(ctx context.Context, args []string) error {
 	}
 	a.chgrpService(a.store.P.AgentFile())
 	var r agent.ReloadAnswer
-	if err := a.call(ctx, "reload", map[string]bool{"setShare": what == "open" || what == "code"}, &r); err != nil {
+	if err := a.call(ctx, "reload", map[string]bool{"setShare": what == "open" || what == "code", "ssh": what == "ssh"}, &r); err != nil {
 		return err
 	}
 	switch what {
 	case "ssh":
-		return a.applySSH(cfg, prevUser, r)
+		return a.applySSH(ctx, cfg, prevUser, r)
 	case "desktop":
 		if off {
 			fmt.Fprintln(a.out, a.t("Desktop nicht mehr freigegeben.", "Desktop no longer shared."))
@@ -543,47 +621,76 @@ func (a *app) share(ctx context.Context, args []string) error {
 	return nil
 }
 
-func (a *app) applySSH(cfg *config.Agent, prevUser string, r agent.ReloadAnswer) error {
+// applySSH runs the root helper at once (the service wrote its wish during reload) and tells the result.
+func (a *app) applySSH(ctx context.Context, cfg *config.Agent, prevUser string, r agent.ReloadAnswer) error {
 	// a previous account loses GateControl's key
 	if prevUser != "" && (prevUser != cfg.SSH.User || !cfg.SSH.Enabled) {
 		if acc, err := sshkeys.Lookup(prevUser); err == nil {
-			_ = sshkeys.Install(acc, "")
+			_ = sshkeys.Install(acc)
 		}
+	}
+	st, err := sshhelper.Apply(a.store.P, a.helperLog())
+	if err != nil {
+		return fail(exitUsage, err.Error())
 	}
 	if !cfg.SSH.Enabled {
 		fmt.Fprintln(a.out, a.t("SSH nicht mehr freigegeben, Schlüssel von GateControl entfernt.", "SSH no longer shared, GateControl's key removed."))
 		return nil
 	}
-	if r.SSHPublicKey == "" {
-		return fail(exitRejected, a.t("Der Server hat keinen SSH-Schlüssel geliefert (Plugin „Fernzugriff“ ab 1.6.0?).", "The server handed no SSH key (plugin “Remote access” 1.6.0 or later?)."))
-	}
-	from, err := netip.ParseAddr(r.SSHFrom)
-	if err != nil {
-		from, err = netip.ParseAddr(cfg.Hub)
-		if err != nil {
-			return fail(exitRejected, "hub address")
+	if !st.On {
+		if st.Error != "" {
+			return fail(exitRejected, a.t("GateControls Schlüssel nicht eingetragen: ", "GateControl's key not added: ")+a.sshError(st.Error))
 		}
+		if !r.SSHWantOn {
+			return fail(exitRejected, a.t("Der Server hat keinen SSH-Schlüssel geliefert (Plugin „Fernzugriff“ ab 1.6.0?).", "The server handed no SSH key (plugin “Remote access” 1.6.0 or later?)."))
+		}
+		return fail(exitRejected, a.t("GateControls Schlüssel nicht eingetragen.", "GateControl's key not added."))
 	}
-	line, err := sshkeys.Line(r.SSHPublicKey, from, r.DeviceID)
-	if err != nil {
-		return fail(exitRejected, err.Error())
-	}
-	acc, err := sshkeys.Lookup(cfg.SSH.User)
-	if err != nil {
-		return fail(exitUsage, err.Error())
-	}
-	if err := sshkeys.Install(acc, line); err != nil {
-		return fail(exitUsage, err.Error())
-	}
-	tm := a.sys.Detect().TmuxOf(context.Background())
+	tm := a.sys.Detect().TmuxOf(ctx)
 	tmux := a.t("tmux fehlt (sudo gatecontrol-agent share ssh --as "+cfg.SSH.User+" --install-tmux)", "tmux missing (sudo gatecontrol-agent share ssh --as "+cfg.SSH.User+" --install-tmux)")
 	if !cfg.SSH.Tmux {
 		tmux = a.t("ohne tmux", "without tmux")
 	} else if tm.Available {
 		tmux = "tmux " + tm.Version + a.t(" gefunden", " found")
 	}
-	fmt.Fprintf(a.out, "  %s %s · %s · %s\n", a.t("SSH freigegeben für", "SSH shared for"), cfg.SSH.User, a.t("Schlüssel von GateControl eingetragen", "GateControl's key added"), tmux)
+	fmt.Fprintf(a.out, "  %s %s · %s · %s\n", a.t("SSH freigegeben für", "SSH shared for"), st.Account, a.keyName(st.KeyMode, true), tmux)
 	return nil
+}
+
+// keyName: "GateControl-Schlüssel" (the key of the settings) or "Gerätschlüssel" (a key of this device).
+func (a *app) keyName(mode string, added bool) string {
+	name := a.t("Schlüssel von GateControl", "GateControl's key")
+	switch mode {
+	case "core":
+		name = a.t("GateControl-Schlüssel", "GateControl key")
+	case "device":
+		name = a.t("Gerätschlüssel", "device key")
+	}
+	if added {
+		return name + a.t(" eingetragen", " added")
+	}
+	return name
+}
+
+func (a *app) sshError(code string) string {
+	texts := map[string][2]string{
+		sshhelper.ErrNotAllowed:     {"das Konto ist hier nicht freigegeben (sudo gatecontrol-agent ssh allow <konto>)", "the account is not released here (sudo gatecontrol-agent ssh allow <account>)"},
+		sshhelper.ErrAccountMissing: {"das Konto gibt es hier nicht", "the account does not exist here"},
+		sshhelper.ErrAccountInvalid: {"ungültiger Kontoname", "invalid account name"},
+		sshhelper.ErrKeyInvalid:     {"der Server hat einen ungültigen Schlüssel geliefert", "the server handed an invalid key"},
+		sshhelper.ErrFromInvalid:    {"die Absenderadresse liegt nicht im VPN", "the sender address is not in the VPN"},
+		sshhelper.ErrWantInvalid:    {"ungültiger Wunsch des Dienstes", "invalid wish of the service"},
+		sshhelper.ErrWriteFailed:    {"authorized_keys nicht schreibbar (Symlink, fremde Datei?)", "authorized_keys not writable (symbolic link, file of another account?)"},
+		sshhelper.ErrNotEnrolled:    {"nicht eingerichtet", "not set up"},
+	}
+	if t, ok := texts[code]; ok {
+		return a.t(t[0], t[1]) + " (" + code + ")"
+	}
+	return code
+}
+
+func (a *app) helperLog() *slog.Logger {
+	return logx.New(io.Discard, slog.LevelInfo, false)
 }
 
 func (a *app) confirm(ctx context.Context, args []string) error {
@@ -629,11 +736,8 @@ func (a *app) unenroll(ctx context.Context, _ []string) error {
 		fmt.Fprintln(a.errw, a.t("Abmelden beim Plugin nicht möglich: ", "Could not sign off at the plugin: ")+err.Error())
 	}
 	_ = a.sys.Systemctl(ctx, "disable", "--now", "gatecontrol-agent.service")
-	if cfg.SSH.User != "" {
-		if acc, err := sshkeys.Lookup(cfg.SSH.User); err == nil {
-			_ = sshkeys.Install(acc, "")
-		}
-	}
+	// GateControl's SSH lines go from every account they may be in (local share, switch in Fernzugriff)
+	sshhelper.RemoveEverywhere(a.store.P, cfg.SSH.User)
 	if cfg.WGMode == config.WGQuick {
 		_ = a.sys.Systemctl(ctx, "disable", "--now", "wg-quick@"+cfg.Interface+".service")
 		_ = os.Remove(a.sys.QuickFile(cfg.Interface))
@@ -664,6 +768,182 @@ func (a *app) wgSync(ctx context.Context) error {
 		return a.explain(err)
 	}
 	return a.writeQuick(ctx, cfg.Interface, w)
+}
+
+// ── apply-ssh (the root helper, started by gatecontrol-agent-ssh.path) ──
+
+func (a *app) applySSHHelper(_ context.Context) error {
+	if err := a.needRoot(); err != nil {
+		return err
+	}
+	log := logx.New(a.errw, levelOf(os.Getenv("GATECONTROL_AGENT_LOG")), os.Getenv("JOURNAL_STREAM") != "")
+	if _, err := sshhelper.Apply(a.store.P, log); err != nil {
+		log.Error("SSH helper failed", "err", err)
+		return fail(exitUsage, "")
+	}
+	return nil
+}
+
+// ── ssh allow | disallow | accounts | account create ──
+
+func (a *app) ssh(ctx context.Context, args []string) error {
+	usage := fail(exitUsage, a.t("Aufruf: sudo gatecontrol-agent ssh allow|disallow <konto> | ssh accounts | ssh account create <konto> [--sudo]",
+		"Usage: sudo gatecontrol-agent ssh allow|disallow <account> | ssh accounts | ssh account create <account> [--sudo]"))
+	if len(args) == 0 {
+		return usage
+	}
+	switch args[0] {
+	case "accounts":
+		list, err := sshhelper.LoadAccounts(a.store.P.SSHAccounts())
+		if err != nil {
+			return fail(exitUsage, err.Error())
+		}
+		if len(list) == 0 {
+			fmt.Fprintln(a.out, a.t("Kein Konto freigegeben (sudo gatecontrol-agent ssh allow <konto>).", "No account released (sudo gatecontrol-agent ssh allow <account>)."))
+			return nil
+		}
+		for _, n := range list {
+			fmt.Fprintln(a.out, n)
+		}
+		return nil
+	case "allow", "disallow":
+		if len(args) != 2 {
+			return usage
+		}
+		if err := a.needRoot(); err != nil {
+			return err
+		}
+		if args[0] == "allow" {
+			return a.sshAllow(args[1])
+		}
+		return a.sshDisallow(ctx, args[1])
+	case "account":
+		if len(args) < 2 || args[1] != "create" {
+			return usage
+		}
+		return a.accountCreate(ctx, args[2:])
+	}
+	return usage
+}
+
+// allowAccount puts the account on the local list (root only).
+func (a *app) allowAccount(name string) error {
+	list, err := sshhelper.LoadAccounts(a.store.P.SSHAccounts())
+	if err != nil {
+		return fail(exitUsage, err.Error())
+	}
+	for _, n := range list {
+		if n == name {
+			return nil
+		}
+	}
+	gid := -1
+	if _, g, ok := a.sys.ServiceUser(); ok {
+		gid = g
+	}
+	if err := os.MkdirAll(a.store.P.Etc, 0o750); err != nil {
+		return err
+	}
+	if err := sshhelper.SaveAccounts(a.store.P.SSHAccounts(), append(list, name), gid); err != nil {
+		return fail(exitUsage, err.Error())
+	}
+	return nil
+}
+
+func (a *app) sshAllow(name string) error {
+	if _, err := sshkeys.Lookup(name); err != nil {
+		return fail(exitUsage, err.Error())
+	}
+	if err := a.allowAccount(name); err != nil {
+		return err
+	}
+	fmt.Fprintln(a.out, a.t("Konto "+name+" darf für die Wartung mit dem GateControl-Schlüssel\neingeschaltet werden (im Fernzugriff oder hier).",
+		"Account "+name+" may be switched on for maintenance with the GateControl key\n(in Fernzugriff or here)."))
+	// a switch in Fernzugriff that waited for this account takes effect now
+	if _, err := a.store.LoadAgent(); err == nil {
+		_, _ = sshhelper.Apply(a.store.P, a.helperLog())
+	}
+	return nil
+}
+
+func (a *app) sshDisallow(ctx context.Context, name string) error {
+	if !sshkeys.ValidName(name) {
+		return fail(exitUsage, a.t("Ungültiger Kontoname.", "Invalid account name."))
+	}
+	list, err := sshhelper.LoadAccounts(a.store.P.SSHAccounts())
+	if err != nil {
+		return fail(exitUsage, err.Error())
+	}
+	keep := []string{}
+	for _, n := range list {
+		if n != name {
+			keep = append(keep, n)
+		}
+	}
+	gid := -1
+	if _, g, ok := a.sys.ServiceUser(); ok {
+		gid = g
+	}
+	if len(keep) != len(list) {
+		if err := sshhelper.SaveAccounts(a.store.P.SSHAccounts(), keep, gid); err != nil {
+			return fail(exitUsage, err.Error())
+		}
+	}
+	// a local share of this account ends too
+	if cfg, err := a.store.LoadAgent(); err == nil && cfg.SSH.User == name {
+		cfg.SSH.Enabled, cfg.SSH.User = false, ""
+		if err := a.store.SaveAgent(cfg); err != nil {
+			return err
+		}
+		a.chgrpService(a.store.P.AgentFile())
+		if err := a.call(ctx, "reload", map[string]bool{"ssh": true}, nil); err != nil {
+			fmt.Fprintln(a.errw, err)
+		}
+	}
+	if acc, err := sshkeys.Lookup(name); err == nil {
+		_ = sshkeys.Install(acc)
+	}
+	if _, err := a.store.LoadAgent(); err == nil {
+		_, _ = sshhelper.Apply(a.store.P, a.helperLog())
+	}
+	fmt.Fprintln(a.out, a.t("Konto "+name+" nicht mehr freigegeben, GateControls Schlüssel dort entfernt.",
+		"Account "+name+" no longer released, GateControl's key removed there."))
+	return nil
+}
+
+func (a *app) accountCreate(ctx context.Context, args []string) error {
+	fs := flag.NewFlagSet("ssh account create", flag.ContinueOnError)
+	fs.SetOutput(a.errw)
+	sudo := fs.Bool("sudo", false, "sudo without a password")
+	pos, err := parseInterspersed(fs, args)
+	if err != nil || len(pos) > 1 {
+		return fail(exitUsage, "sudo gatecontrol-agent ssh account create [<konto>] [--sudo]")
+	}
+	name := "gcwartung"
+	if len(pos) == 1 {
+		name = pos[0]
+	}
+	if !sshkeys.ValidName(name) || name == "root" || name == ServiceAccount {
+		return fail(exitUsage, a.t("Ungültiger Kontoname (klein, a–z, 0–9, _ und -, nie root).", "Invalid account name (lower case, a–z, 0–9, _ and -, never root)."))
+	}
+	if err := a.needRoot(); err != nil {
+		return err
+	}
+	if _, err := user.Lookup(name); err == nil {
+		return fail(exitUsage, a.t("Das Konto "+name+" gibt es schon – freigeben mit: sudo gatecontrol-agent ssh allow "+name,
+			"The account "+name+" exists already — release it with: sudo gatecontrol-agent ssh allow "+name))
+	}
+	if err := a.sys.CreateAccount(ctx, name, *sudo); err != nil {
+		return fail(exitUsage, err.Error())
+	}
+	if *sudo {
+		fmt.Fprintln(a.out, a.t("Konto "+name+" angelegt (ohne Passwort, mit sudo ohne Passwort).", "Account "+name+" created (no password, sudo without a password)."))
+		fmt.Fprintln(a.errw, a.t("ACHTUNG: Wer sich als "+name+" anmeldet, ist root.", "WARNING: whoever signs in as "+name+" is root."))
+	} else {
+		fmt.Fprintln(a.out, a.t("Konto "+name+" angelegt (ohne Passwort, ohne sudo).", "Account "+name+" created (no password, no sudo)."))
+	}
+	fmt.Fprintln(a.out, a.t("Weiter: sudo gatecontrol-agent ssh allow "+name, "Next: sudo gatecontrol-agent ssh allow "+name))
+	return nil
 }
 
 // ── run (the service) ──

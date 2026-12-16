@@ -2,11 +2,13 @@
 //
 //	sudo gatecontrol-agent enroll https://gate.example.org 7F3A-91C2-0B5D-E448
 //	sudo gatecontrol-agent share ssh --as pi --tmux
+//	sudo gatecontrol-agent ssh allow <account> | disallow <account> | account create [<account>] [--sudo]
 //	sudo gatecontrol-agent share desktop
 //	gatecontrol-agent status | code | requests
 //	sudo gatecontrol-agent allow <id> [--view] | deny <id>
 //	sudo gatecontrol-agent unenroll
 //	gatecontrol-agent run          (the systemd service)
+//	gatecontrol-agent apply-ssh    (the root helper: gatecontrol-agent-ssh.path → .service)
 package main
 
 import (
@@ -101,24 +103,28 @@ func (a *app) usage() string {
 
   sudo gatecontrol-agent enroll <server> <code> [--name NAME] [--wg netlink|wg-quick]
   sudo gatecontrol-agent share ssh --as KONTO [--tmux] [--install-tmux] | share ssh off
+  sudo gatecontrol-agent ssh allow|disallow KONTO     (Konten für den Schalter im Fernzugriff, nie root)
+  sudo gatecontrol-agent ssh account create [KONTO] [--sudo] | ssh accounts
   sudo gatecontrol-agent share desktop [--kind KIND] [--port PORT] | share desktop off
   sudo gatecontrol-agent share open | share code      (ohne Code für Berechtigte / nur mit Code)
   sudo gatecontrol-agent confirm ask|code             (Standard ask: jede Anfrage am Gerät bestätigen)
        gatecontrol-agent status [--json] | code | requests
   sudo gatecontrol-agent allow <id> [--view] | deny <id>
   sudo gatecontrol-agent wg-sync | unenroll
-       gatecontrol-agent run | version`,
+       gatecontrol-agent run | version | apply-ssh   (Dienst, Version, Root-Helfer für SSH)`,
 		`gatecontrol-agent – GateControl remote access for Linux
 
   sudo gatecontrol-agent enroll <server> <code> [--name NAME] [--wg netlink|wg-quick]
   sudo gatecontrol-agent share ssh --as ACCOUNT [--tmux] [--install-tmux] | share ssh off
+  sudo gatecontrol-agent ssh allow|disallow ACCOUNT   (accounts for the switch in Fernzugriff, never root)
+  sudo gatecontrol-agent ssh account create [ACCOUNT] [--sudo] | ssh accounts
   sudo gatecontrol-agent share desktop [--kind KIND] [--port PORT] | share desktop off
   sudo gatecontrol-agent share open | share code      (no code for permitted people / code only)
   sudo gatecontrol-agent confirm ask|code             (default ask: confirm every request at the device)
        gatecontrol-agent status [--json] | code | requests
   sudo gatecontrol-agent allow <id> [--view] | deny <id>
   sudo gatecontrol-agent wg-sync | unenroll
-       gatecontrol-agent run | version`)
+       gatecontrol-agent run | version | apply-ssh   (service, version, root helper for SSH)`)
 }
 
 func (a *app) main(ctx context.Context, args []string) error {
@@ -144,6 +150,10 @@ func (a *app) main(ctx context.Context, args []string) error {
 		return a.decide(ctx, cmd, rest)
 	case "unenroll":
 		return a.unenroll(ctx, rest)
+	case "ssh":
+		return a.ssh(ctx, rest)
+	case "apply-ssh":
+		return a.applySSHHelper(ctx)
 	case "wg-sync":
 		return a.wgSync(ctx)
 	case "run":

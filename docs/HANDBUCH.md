@@ -19,7 +19,8 @@ Eine bestimmte Version: auf der Release-Seite die Datei mit Versionsnummer nehme
 `gatecontrol-agent_1.0.0-1_arm64.deb`. Installiert ist: `gatecontrol-agent --version`.
 
 Das Paket legt den Benutzer `gatecontrol` an, die Verzeichnisse `/etc/gatecontrol-agent` und
-`/var/lib/gatecontrol-agent` und den Dienst `gatecontrol-agent.service` (er startet erst nach der Einrichtung).
+`/var/lib/gatecontrol-agent`, den Dienst `gatecontrol-agent.service` (er startet erst nach der Einrichtung) und den
+kleinen Root-Helfer `gatecontrol-agent-ssh.path` (schreibt die SSH-Zeile, siehe Abschnitt 3).
 Eine eigene apt-Paketquelle folgt (siehe Abschnitt 9).
 
 ## 2. Einrichten
@@ -46,18 +47,57 @@ bleibt, wie er ist.
 
 ```
 sudo gatecontrol-agent share ssh --as pi --tmux
-  SSH freigegeben für pi · Schlüssel von GateControl eingetragen · tmux 3.3a gefunden
+  SSH freigegeben für pi · GateControl-Schlüssel eingetragen · tmux 3.3a gefunden
 ```
 
-* GateControl erzeugt einen eigenen Schlüssel für dieses Gerät (der private Teil bleibt im Tresor des Servers).
-  Der Agent trägt den öffentlichen Teil in `~pi/.ssh/authorized_keys` ein – nur gültig vom Server aus
-  (`from="10.8.0.1"`), ohne Weiterleitungen. Eigene Zeilen bleiben unberührt.
+* Der Agent trägt GateControls öffentlichen Schlüssel in `~pi/.ssh/authorized_keys` ein – nur gültig vom Server
+  aus, ohne Weiterleitungen und ohne `~/.ssh/rc`:
+  `from="10.8.0.1",no-agent-forwarding,no-X11-forwarding,no-port-forwarding,no-user-rc ssh-ed25519 … gatecontrol-agent:<gerät>`.
+  Eigene Zeilen bleiben unberührt, Symlinks und Dateien anderer Konten werden abgelehnt.
+* Welcher Schlüssel: der **GateControl-Schlüssel** aus den Einstellungen des Servers (wenn der Admin „Auch im
+  Fernzugriff verwenden“ eingeschaltet hat) oder ein **Gerätschlüssel** nur für diesen Rechner. Der private Teil
+  bleibt immer auf dem Server.
+* `share ssh --as <konto>` gibt das Konto zugleich frei (siehe unten).
 * `--install-tmux` installiert tmux, wenn es fehlt. Ohne tmux gibt es eine normale Shell, die mit der Verbindung endet.
-* `root` kann nicht freigegeben werden.
+* `root` kann nie freigegeben werden.
 * `sudo gatecontrol-agent share ssh off` nimmt die Freigabe und den Schlüssel zurück.
 
 Der Host-Schlüssel des Rechners wird bei der Anmeldung an GateControl gemeldet und dort angeheftet; schon die
 erste Verbindung wird geprüft.
+
+### Wartung mit dem GateControl-Schlüssel, Schalter im Fernzugriff
+
+Ein Admin kann SSH auch im Fernzugriff einschalten (Gerät › „Wartung mit GateControl-Schlüssel“, mit Kontowahl) –
+aber **nur für Konten, die hier am Rechner einmal freigegeben wurden**. So kann aus der Ferne niemand ein beliebiges
+Konto öffnen.
+
+```
+sudo gatecontrol-agent ssh account create wartung     # optional: eigenes Wartungskonto
+  Konto wartung angelegt (ohne Passwort, ohne sudo).
+sudo gatecontrol-agent ssh allow wartung
+  Konto wartung darf für die Wartung mit dem GateControl-Schlüssel
+  eingeschaltet werden (im Fernzugriff oder hier).
+gatecontrol-agent ssh accounts                         # die Freigabeliste
+sudo gatecontrol-agent ssh disallow wartung            # zurücknehmen: die Zeile geht sofort
+```
+
+* `ssh account create [<konto>]` (Standard `gcwartung`) legt ein Konto ohne Passwort und **ohne sudo** an
+  (Anmeldung nur mit Schlüssel). `--sudo` gibt ihm sudo ohne Passwort – wer sich dann anmeldet, ist root.
+* Die Freigabeliste liegt in `/etc/gatecontrol-agent/ssh-accounts` (nur root schreibt sie).
+* Es zählt die **letzte Änderung**: Schaltest du hier `share ssh …` oder `share ssh off`, gilt das, bis jemand den
+  Schalter im Fernzugriff wieder ändert – und umgekehrt.
+* Wechselt GateControl seinen Schlüssel, bringt der Herzschlag beide Schlüssel; der Agent trägt sie ohne dein Zutun
+  ein (zwei Zeilen mit demselben Kommentar) und nach dem Abschluss nur noch den neuen.
+* Der Agent meldet im Herzschlag, welcher Schlüssel eingetragen ist (Fingerprint), die Freigabeliste und wie bisher
+  den Host-Schlüssel. Ausschalten (im Fernzugriff, hier, beim Kontowechsel oder bei `unenroll`) entfernt die Zeile.
+* Code oder Bestätigung am Gerät gelten weiter wie eingestellt: Der Schlüssel ersetzt nur die Anmeldung, nicht die
+  Freigabe durch den Menschen am Gerät.
+
+**Wie es geschrieben wird:** Der Dienst läuft bewusst ohne root und ohne Zugriff auf `/home`. Er schreibt nur
+einen Wunsch (`/var/lib/gatecontrol-agent/ssh.want`, JSON). Der Root-Helfer `gatecontrol-agent-ssh.service`
+(gestartet von `gatecontrol-agent-ssh.path`, ohne Netz) liest ihn nie als Shell-Code, prüft alles erneut (nur
+`ssh-ed25519`, höchstens zwei Schlüssel, Absender im VPN, Konto auf der Freigabeliste, nie root) und schreibt das
+Ergebnis nach `ssh.status`. Ungültiges schaltet die Zeile aus. Protokoll: `journalctl -u gatecontrol-agent-ssh`.
 
 ## 4. Desktop freigeben
 
@@ -92,7 +132,7 @@ gatecontrol-agent status
   VPN ............... verbunden · 10.8.0.41 · Handshake vor 38 s
   Server ............ erreichbar · Fernzugriff · Gerät 100007
   Freigaben
-    SSH ............. an · als pi · tmux 3.3a · nur mit Code
+    SSH ............. an · als pi · GateControl-Schlüssel SHA256:Xk3v…q9A eingetragen · nur von 10.8.0.1 · tmux 3.3a · nur mit Code
     Desktop ......... an · wayvnc · vnc 5900 · nur mit Code
 ```
 
@@ -114,7 +154,7 @@ deren Sperre gewinnt sonst.
 ## 8. Abmelden
 
 `sudo gatecontrol-agent unenroll` meldet das Gerät beim Plugin ab, entfernt Schnittstelle, Firewall-Tabelle,
-den SSH-Schlüssel und alle Dateien. Sperre das Gerät zusätzlich unter **Meine Geräte**, damit sein Token
+GateControls SSH-Zeilen aus allen freigegebenen Konten und alle Dateien (die Freigabeliste der Konten bleibt). Sperre das Gerät zusätzlich unter **Meine Geräte**, damit sein Token
 ungültig wird.
 
 ## 9. Pakete, Paketquelle
@@ -134,5 +174,8 @@ veröffentlicht. Für RPM gibt es keine Paketquelle.
 | Plugin fehlt (`http_404`) | Fernzugriff ≥ 1.6.0 installieren; der Agent hält bis dahin nur das VPN |
 | Dienst antwortet nicht | `systemctl status gatecontrol-agent`, `journalctl -u gatecontrol-agent` |
 | WireGuard geht nicht (`wg_failed`) | Kernel-Modul `wireguard`; sonst `enroll --wg wg-quick` |
+| SSH-Schlüssel nicht eingetragen (`account_not_allowed`) | `sudo gatecontrol-agent ssh allow <konto>` |
+| `authorized_keys_failed` | `~/.ssh` oder `authorized_keys` ist ein Symlink oder gehört einem anderen Konto; `journalctl -u gatecontrol-agent-ssh` |
+| Schlüssel bleibt „noch nicht eingetragen“ | `systemctl status gatecontrol-agent-ssh.path` (muss aktiv sein: `sudo systemctl enable --now gatecontrol-agent-ssh.path`) |
 
 Exit-Codes der CLI: 0 ok, 1 Bedienfehler, 2 vom Server abgelehnt, 3 Netz, 4 nicht eingerichtet, 5 Dienst nicht erreichbar.

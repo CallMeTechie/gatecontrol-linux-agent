@@ -18,6 +18,7 @@ import (
 	"github.com/CallMeTechie/gatecontrol-linux-agent/internal/ctl"
 	"github.com/CallMeTechie/gatecontrol-linux-agent/internal/detect"
 	"github.com/CallMeTechie/gatecontrol-linux-agent/internal/fw"
+	"github.com/CallMeTechie/gatecontrol-linux-agent/internal/sshhelper"
 	"github.com/CallMeTechie/gatecontrol-linux-agent/internal/version"
 	"github.com/CallMeTechie/gatecontrol-linux-agent/internal/wg"
 )
@@ -73,6 +74,7 @@ type Agent struct {
 	desk       DesktopInfo
 	acks       []int64
 	codeTimer  *time.Timer
+	sshAns     *SSHAnswer // the ssh part of the last answer (keys, from, the switch in the plugin)
 }
 
 // New makes the agent from what is on disk.
@@ -150,16 +152,103 @@ func (a *Agent) spec() fw.Spec {
 	if a.cfg.Desktop.Enabled && a.desk.Port > 0 {
 		s.Desktop = append(s.Desktop, a.desk.Port)
 	}
-	if a.cfg.SSH.Enabled {
-		from := a.cfg.Hub
-		if a.host.Host.SSH != nil && a.host.Host.SSH.From != "" {
-			from = a.host.Host.SSH.From
-		}
-		if ip, err := netip.ParseAddr(from); err == nil && ip.Is4() {
+	if on, _ := a.sshOnLocked(); on {
+		if ip, err := netip.ParseAddr(a.sshFromLocked()); err == nil && ip.Is4() {
 			s.SSHFrom = ip
 		}
 	}
 	return s
+}
+
+// sshOnLocked: is SSH shared (GateControl's line on), and for which account? The last change wins: a local
+// `share ssh …` or the switch in the plugin.
+func (a *Agent) sshOnLocked() (bool, string) {
+	if a.st.SSHSource == config.SSHByRemote && a.st.SSHRemote != nil {
+		w := a.st.SSHRemote
+		return w.On && w.Account != "", w.Account
+	}
+	return a.cfg.SSH.Enabled && a.cfg.SSH.User != "", a.cfg.SSH.User
+}
+
+// sshFromLocked: the only address SSH accepts (the plugin's from, else the hub of the enrolment).
+func (a *Agent) sshFromLocked() string {
+	if a.sshAns != nil && a.sshAns.From != "" {
+		return a.sshAns.From
+	}
+	return a.cfg.Hub
+}
+
+// noteSSHLocked takes the ssh part of an answer → whether the share changed (on/off or the account).
+func (a *Agent) noteSSHLocked(s *SSHAnswer) bool {
+	if s == nil {
+		return false
+	}
+	on0, acc0 := a.sshOnLocked()
+	a.sshAns = s
+	if s.Wanted != nil {
+		w := config.SSHWish{On: s.Wanted.On, Account: s.Wanted.Account}
+		if !w.On {
+			w.Account = "" // off is off, whichever account it was
+		}
+		prev := a.st.SSHRemote
+		switch {
+		case prev != nil && *prev == w:
+			// unchanged: whoever switched last still counts
+		case prev == nil && (!w.On || (on0 && acc0 == w.Account)):
+			// the first switch seen: a baseline — it never turns a local share off
+			a.st.SSHRemote = &w
+			_ = a.Store.SaveState(a.st)
+		default:
+			a.st.SSHRemote, a.st.SSHSource = &w, config.SSHByRemote
+			_ = a.Store.SaveState(a.st)
+			a.Log.Info("SSH switched in Fernzugriff", "on", w.On, "account", w.Account)
+		}
+	}
+	on1, acc1 := a.sshOnLocked()
+	return on0 != on1 || acc0 != acc1
+}
+
+// sshWant is the wish for the root helper → ok false while a key or the device is not known yet.
+func (a *Agent) sshWant() (sshhelper.Want, bool) {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	if !a.registered {
+		return sshhelper.Want{}, false
+	}
+	on, account := a.sshOnLocked()
+	if !on {
+		return sshhelper.Want{}, true
+	}
+	w := sshhelper.Want{On: true, Account: account, From: a.sshFromLocked(), DeviceID: a.host.Host.DeviceID}
+	if s := a.sshAns; s != nil {
+		switch {
+		case len(s.Keys) > 0:
+			w.Keys, w.KeyMode = s.Keys, s.KeyMode
+		case s.PublicKey != "":
+			w.Keys, w.KeyMode = []string{s.PublicKey}, "device"
+		}
+		if w.KeyMode == "" && len(s.Keys) > 0 {
+			w.KeyMode = "core"
+		}
+	}
+	return w, len(w.Keys) > 0 && w.DeviceID > 0
+}
+
+// syncWant hands the wish to the root helper when it changed (it writes or removes the line).
+func (a *Agent) syncWant() bool {
+	w, ok := a.sshWant()
+	if !ok {
+		return false
+	}
+	wrote, err := sshhelper.WriteWant(a.Store.P, w)
+	if err != nil {
+		a.Log.Error("SSH wish not written", "err", err)
+		return false
+	}
+	if wrote {
+		a.Log.Info("SSH wish for the helper", "on", w.On, "account", w.Account, "keys", len(w.Keys))
+	}
+	return w.On
 }
 
 func (a *Agent) firewallSetup(ctx context.Context) error {
@@ -171,15 +260,27 @@ func (a *Agent) firewallSetup(ctx context.Context) error {
 func (a *Agent) detectNow(ctx context.Context) {
 	a.mu.Lock()
 	cfg := *a.cfg
+	on, account := a.sshOnLocked()
+	from := ""
+	if on {
+		from = a.sshFromLocked()
+	}
 	a.mu.Unlock()
-	ssh := SSHInfo{Offered: cfg.SSH.Enabled, User: cfg.SSH.User, Port: cfg.SSH.Port, Tmux: a.Sys.TmuxOf(ctx)}
+	ssh := SSHInfo{Offered: on, User: account, Port: cfg.SSH.Port, Tmux: a.Sys.TmuxOf(ctx), Helper: a.Sys.SSHHelperInstalled(),
+		Applied: []string{}, Accounts: sshhelper.Allowed(a.Store.P, &cfg), From: from}
 	if k, err := a.Sys.HostKeyOf(); err == nil {
 		ssh.HostKey = k
-	} else if cfg.SSH.Enabled {
+	} else if on {
 		a.Log.Warn("SSH shared, but no host key", "err", err)
 	}
-	if !cfg.SSH.Tmux {
+	if !cfg.SSH.Tmux && cfg.SSH.User != "" {
 		ssh.Tmux = detect.Tmux{}
+	}
+	if st, err := sshhelper.ReadStatus(a.Store.P.SSHStatus()); err == nil && st != nil {
+		if st.Account == account || !st.On {
+			ssh.Applied = st.Applied
+		}
+		ssh.Error, ssh.KeyMode = st.Error, st.KeyMode
 	}
 	d := a.Sys.DesktopOf(cfg.Desktop.Kind, cfg.Desktop.Port)
 	desk := DesktopInfo{Offered: cfg.Desktop.Enabled && d.Kind != "", Kind: d.Kind, Protocol: d.Protocol, Port: d.Port, Ready: d.Ready, Session: d.Session}
@@ -219,6 +320,7 @@ func (a *Agent) register(ctx context.Context) error {
 	a.mu.Lock()
 	a.registered, a.host, a.problem, a.lastOK = true, ans, "", a.now()
 	a.shareMode, a.allowOpen = ans.Host.ShareMode, ans.Host.AllowOpen
+	a.noteSSHLocked(ans.Host.SSH)
 	if a.st.DeviceID != ans.Host.DeviceID {
 		a.st.DeviceID = ans.Host.DeviceID
 		_ = a.Store.SaveState(a.st)
@@ -229,6 +331,7 @@ func (a *Agent) register(ctx context.Context) error {
 	if err := a.FW.Setup(ctx, a.spec()); err != nil {
 		a.Log.Error("firewall not set up", "err", err)
 	}
+	a.syncWant()
 	a.restoreRules(ctx)
 	a.refreshCode(ctx)
 	return nil
@@ -297,7 +400,16 @@ func (a *Agent) heartbeat(ctx context.Context) error {
 	a.mu.Lock()
 	a.lastOK = a.now()
 	a.shareMode, a.allowOpen = ans.ShareMode, ans.AllowOpen
+	changed := a.noteSSHLocked(ans.SSH)
 	a.mu.Unlock()
+	if changed {
+		// switched in the plugin: SSH from the hub (or not), a code for the share
+		if err := a.FW.Setup(ctx, a.spec()); err != nil {
+			a.Log.Error("firewall not set up", "err", err)
+		}
+	}
+	// a new key (GateControl changes its key) or the switch: the helper writes the line
+	a.syncWant()
 	for _, r := range ans.Pending {
 		a.onRequest(ctx, r)
 	}
@@ -315,7 +427,8 @@ func (a *Agent) heartbeat(ctx context.Context) error {
 func (a *Agent) shared() bool {
 	a.mu.Lock()
 	defer a.mu.Unlock()
-	return a.registered && (a.cfg.SSH.Enabled || a.cfg.Desktop.Enabled)
+	on, _ := a.sshOnLocked()
+	return a.registered && (on || a.cfg.Desktop.Enabled)
 }
 
 // refreshCode fetches a new code (the plugin replaces the old one) and plans the next.
@@ -688,11 +801,12 @@ func (a *Agent) handle(ctx context.Context, req ctl.Request, _ bool) (any, error
 	case "reload":
 		var o struct {
 			SetShare bool `json:"setShare"`
+			SSH      bool `json:"ssh"` // the CLI switched SSH (share ssh …, ssh disallow): the local change wins
 		}
 		if len(req.Args) > 0 {
 			_ = json.Unmarshal(req.Args, &o)
 		}
-		return a.reload(ctx, o.SetShare)
+		return a.reload(ctx, o.SetShare, o.SSH)
 	case "unregister":
 		err := a.API.Plugin(ctx, http.MethodDelete, "host", nil, nil)
 		a.mu.Lock()
@@ -705,14 +819,19 @@ func (a *Agent) handle(ctx context.Context, req ctl.Request, _ bool) (any, error
 }
 
 // reload: the CLI changed agent.json — read it, set up the firewall, register again; setShare: the CLI
-// switched "share open|code" (else a choice made in the portal stays).
-func (a *Agent) reload(ctx context.Context, setShare bool) (*ReloadAnswer, error) {
+// switched "share open|code" (else a choice made in the portal stays); ssh: the CLI switched SSH (it
+// wins over an older switch in the plugin).
+func (a *Agent) reload(ctx context.Context, setShare, ssh bool) (*ReloadAnswer, error) {
 	cfg, err := a.Store.LoadAgent()
 	if err != nil {
 		return nil, err
 	}
 	a.mu.Lock()
 	a.cfg = cfg
+	if ssh && a.st.SSHSource != config.SSHByLocal {
+		a.st.SSHSource = config.SSHByLocal
+		_ = a.Store.SaveState(a.st)
+	}
 	a.mu.Unlock()
 	if err := a.register(ctx); err != nil {
 		return nil, err
@@ -725,11 +844,16 @@ func (a *Agent) reload(ctx context.Context, setShare bool) (*ReloadAnswer, error
 		a.shareMode = cfg.ShareMode
 		a.mu.Unlock()
 	}
+	w, ok := a.sshWant()
 	a.mu.Lock()
 	defer a.mu.Unlock()
 	r := &ReloadAnswer{DeviceID: a.host.Host.DeviceID, State: a.host.Host.State, ShareMode: a.shareMode}
-	if h := a.host.Host.SSH; h != nil && h.Offered {
-		r.SSHUser, r.SSHPublicKey, r.SSHFrom = h.User, h.PublicKey, h.From
+	if h := a.sshAns; h != nil && h.Offered {
+		r.SSHUser, r.SSHPublicKey, r.SSHFrom, r.SSHKeyMode = h.User, h.PublicKey, h.From, h.KeyMode
+	}
+	if on, account := a.sshOnLocked(); on {
+		r.SSHUser = account
+		r.SSHWantOn = ok && w.On
 	}
 	return r, nil
 }

@@ -38,6 +38,31 @@ type SSHInfo struct {
 	Port    int             `json:"port"`
 	Tmux    detect.Tmux     `json:"tmux"`
 	HostKey *detect.HostKey `json:"hostKey,omitempty"`
+	// Helper: the root helper (gatecontrol-agent-ssh.path) is installed, so the agent writes the line
+	// itself — also a new key while GateControl changes it, and on the switch in the plugin.
+	Helper bool `json:"helper"`
+	// Applied: fingerprints (SHA256:…) of GateControl's lines in the account's authorized_keys ("eingetragen").
+	Applied []string `json:"applied"`
+	// Accounts: the accounts released at this machine (sudo gatecontrol-agent ssh allow); root never.
+	Accounts []string `json:"accounts"`
+	// Error of the helper (account_not_allowed, key_invalid, …), empty when fine.
+	Error string `json:"error,omitempty"`
+	// From: the only address the line accepts (the hub), KeyMode core | device (shown in the status).
+	From    string `json:"from,omitempty"`
+	KeyMode string `json:"keyMode,omitempty"`
+}
+
+// SSHAnswer is the ssh part of the answers to host/register and host/state. Fields the agent does not
+// know are ignored; missing ones keep the behaviour of plugin 1.6–1.9 (one key of the device: publicKey).
+type SSHAnswer struct {
+	Offered   bool     `json:"offered"`
+	User      string   `json:"user"`
+	PublicKey string   `json:"publicKey"`
+	From      string   `json:"from"`
+	Keys      []string `json:"keys"`    // GateControl's key(s): two while the key changes
+	KeyMode   string   `json:"keyMode"` // core (the key of the settings) | device (a key of this device)
+	// Wanted is the switch in the plugin (nil: the plugin has none — only the local share counts).
+	Wanted *config.SSHWish `json:"wanted"`
 }
 
 // DesktopInfo of host/register and host/state.
@@ -65,18 +90,13 @@ type Register struct {
 // HostAnswer of host/register.
 type HostAnswer struct {
 	Host struct {
-		DeviceID  int    `json:"deviceId"`
-		Platform  string `json:"platform"`
-		ShareMode string `json:"shareMode"`
-		AllowOpen bool   `json:"allowOpen"`
-		State     string `json:"state"`
-		SSH       *struct {
-			Offered   bool   `json:"offered"`
-			User      string `json:"user"`
-			PublicKey string `json:"publicKey"`
-			From      string `json:"from"`
-		} `json:"ssh"`
-		Desktop *struct {
+		DeviceID  int        `json:"deviceId"`
+		Platform  string     `json:"platform"`
+		ShareMode string     `json:"shareMode"`
+		AllowOpen bool       `json:"allowOpen"`
+		State     string     `json:"state"`
+		SSH       *SSHAnswer `json:"ssh"`
+		Desktop   *struct {
 			Offered  bool   `json:"offered"`
 			Protocol string `json:"protocol"`
 			Port     int    `json:"port"`
@@ -100,9 +120,10 @@ type Request struct {
 
 // StateAnswer of host/state.
 type StateAnswer struct {
-	ShareMode string    `json:"shareMode"`
-	AllowOpen bool      `json:"allowOpen"`
-	Pending   []Request `json:"pending"`
+	ShareMode string     `json:"shareMode"`
+	AllowOpen bool       `json:"allowOpen"`
+	Pending   []Request  `json:"pending"`
+	SSH       *SSHAnswer `json:"ssh"`
 }
 
 // Signal of the plugin (data of a silent push).
@@ -169,6 +190,8 @@ type ReloadAnswer struct {
 	SSHUser      string `json:"sshUser,omitempty"`
 	SSHPublicKey string `json:"sshPublicKey,omitempty"`
 	SSHFrom      string `json:"sshFrom,omitempty"`
+	SSHKeyMode   string `json:"sshKeyMode,omitempty"`
+	SSHWantOn    bool   `json:"sshWantOn,omitempty"` // the service wrote a wish with the line on
 	State        string `json:"state,omitempty"`
 	ShareMode    string `json:"shareMode"`
 }

@@ -244,7 +244,7 @@ func TestReloadSharesOpen(t *testing.T) {
 	cfg, _ := a.Store.LoadAgent()
 	cfg.ShareMode = "open"
 	_ = a.Store.SaveAgent(cfg)
-	r, err := a.reload(ctx, true)
+	r, err := a.reload(ctx, true, false)
 	if err != nil {
 		t.Fatal(err)
 	}

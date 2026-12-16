@@ -49,6 +49,7 @@ Prüfen · verify: `SHA256SUMS` von der Release-Seite laden, dann `sha256sum -c 
 sudo apt install ./gatecontrol-agent_arm64.deb                # oder: sudo pacman -U gatecontrol-agent_x86_64.pkg.tar.zst
 sudo gatecontrol-agent enroll https://gate.example.org 7F3A-91C2-0B5D-E448   # Code aus „Meine Geräte › Gerät hinzufügen“
 sudo gatecontrol-agent share ssh --as pi --tmux
+sudo gatecontrol-agent ssh allow wartung                       # Konto für den Schalter im Fernzugriff freigeben (nie root)
 sudo gatecontrol-agent share desktop                           # nur mit Desktop
 gatecontrol-agent status
 gatecontrol-agent code                                         # Code für die Person, die helfen soll
@@ -63,6 +64,7 @@ Alles Weitere: [docs/HANDBUCH.md](docs/HANDBUCH.md).
 sudo apt install ./gatecontrol-agent_amd64.deb             # see “Download” above
 sudo gatecontrol-agent enroll https://gate.example.org 7F3A-91C2-0B5D-E448   # code from “My devices › Add device”
 sudo gatecontrol-agent share ssh --as alice --tmux
+sudo gatecontrol-agent ssh allow alice                         # release an account for the switch in Remote access (never root)
 sudo gatecontrol-agent share desktop
 gatecontrol-agent status
 gatecontrol-agent code
@@ -80,10 +82,16 @@ More: [docs/HANDBOOK.md](docs/HANDBOOK.md).
 ## Sicherheit · Security
 
 * Dienst als eigener Benutzer `gatecontrol`, nur `CAP_NET_ADMIN`, systemd-Härtung (`ProtectSystem=strict`,
-  `NoNewPrivileges`, Systemaufruf-Filter …). Was root braucht (`authorized_keys`, Einrichtung), macht die CLI
-  unter `sudo` selbst – kein sudoers-Eintrag, kein Fernbefehl.
+  `NoNewPrivileges`, Systemaufruf-Filter …). Was root braucht, macht die CLI unter `sudo` (Einrichtung) oder der
+  kleine Root-Helfer `gatecontrol-agent-ssh.path` → `.service` (nur GateControls Zeile in `authorized_keys`, ohne Netz):
+  Der Dienst schreibt nur einen Wunsch (JSON), der Helfer prüft ihn streng – nur Konten der lokalen Freigabeliste
+  (`sudo gatecontrol-agent ssh allow <konto>`), nie root, nur `ssh-ed25519`, höchstens zwei Schlüssel, Absender im VPN.
+  Kein sudoers-Eintrag, kein Fernbefehl. · The service only writes a wish; a small root helper (path unit, no network)
+  checks it strictly and writes GateControl's line for a locally released account, never root.
 * Token nur in `/var/lib/gatecontrol-agent/token` (0600); im Journal stehen nie Token, Schlüssel oder Codes.
-* GateControls SSH-Schlüssel gilt nur vom Server aus (`from="<Hub>"`), der Host-Schlüssel wird beim Anmelden angeheftet.
+* GateControls SSH-Schlüssel gilt nur vom Server aus (`from="<Hub>",no-agent-forwarding,no-X11-forwarding,no-port-forwarding,no-user-rc`),
+  der Host-Schlüssel wird beim Anmelden angeheftet. Wechselt GateControl seinen Schlüssel, trägt der Agent den neuen
+  selbst ein (während des Wechsels zwei Zeilen) und meldet den Fingerprint im Herzschlag.
 * Nur das VPN-Netz wird geroutet (keine Standardroute, kein DNS).
 
 ## Entwicklung · Development

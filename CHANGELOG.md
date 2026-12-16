@@ -4,6 +4,27 @@ Releases entstehen automatisch beim Merge auf `main` (`.github/workflows/release
 `[Unreleased]` wird dabei zur Version. · Releases are made automatically on a merge to `main`; the
 `[Unreleased]` section then becomes the version.
 
+## [Unreleased]
+
+* **GateControl-Schlüssel im Fernzugriff:** Ein kleiner Root-Helfer (`gatecontrol-agent-ssh.path` →
+  `gatecontrol-agent-ssh.service`, `gatecontrol-agent apply-ssh`, ohne Netz) schreibt GateControls Zeile in
+  `authorized_keys`. Der Dienst (ohne root, ohne `/home`) schreibt nur einen Wunsch (`ssh.want`, JSON), der Helfer
+  prüft ihn streng (nur `ssh-ed25519`, höchstens zwei Schlüssel, Absender im VPN, Konto auf der lokalen
+  Freigabeliste, nie root, keine Symlinks, keine Dateien anderer Konten, atomar) und meldet das Ergebnis (`ssh.status`).
+* Zwei Zeilen während eines Schlüsselwechsels (beide mit `gatecontrol-agent:<gerät>`), danach nur die neue – ohne
+  Zutun am Rechner. Alle Zeilen des Agents bekommen `no-user-rc` (wie am Gateway).
+* Schalter im Fernzugriff: Das Plugin kann SSH für ein Konto ein- und ausschalten, aber nur für Konten, die am
+  Rechner freigegeben sind: `sudo gatecontrol-agent ssh allow|disallow <konto>`, `gatecontrol-agent ssh accounts`.
+  `share ssh --as <konto>` gibt das Konto zugleich frei. Es zählt die letzte Änderung (hier oder im Fernzugriff).
+* `sudo gatecontrol-agent ssh account create [<konto>] [--sudo]`: eigenes Wartungskonto ohne Passwort, ohne sudo
+  (sudo nur mit `--sudo`).
+* Herzschlag meldet zusätzlich `ssh.applied` (eingetragene Fingerprints), `ssh.helper`, `ssh.accounts`, `ssh.error`;
+  `status` zeigt „GateControl-Schlüssel SHA256:… eingetragen · nur von <Hub>“. Unbekannte Felder vom Server werden
+  ignoriert, ältere Plugins (ein Gerätschlüssel, `publicKey`) funktionieren wie bisher.
+* `unenroll` entfernt GateControls Zeilen aus allen freigegebenen Konten.
+* · Root helper for GateControl's SSH line (key rotation without touching the computer, switch in Remote access for
+  locally released accounts, `ssh allow|disallow|accounts|account create`, `no-user-rc`).
+
 ## [1.0.0] — 2026-11-16
 
 * Erster Stand: `enroll` mit dem Einrichtungscode, WireGuard über netlink (oder wg-quick) nur für das VPN-Netz,

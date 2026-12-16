@@ -43,6 +43,14 @@ contents:
     dst: /usr/lib/systemd/system/gatecontrol-agent.service
     file_info:
       mode: 0644
+  - src: ./packaging/systemd/gatecontrol-agent-ssh.path
+    dst: /usr/lib/systemd/system/gatecontrol-agent-ssh.path
+    file_info:
+      mode: 0644
+  - src: ./packaging/systemd/gatecontrol-agent-ssh.service
+    dst: /usr/lib/systemd/system/gatecontrol-agent-ssh.service
+    file_info:
+      mode: 0644
   - src: ./packaging/sysusers.conf
     dst: /usr/lib/sysusers.d/gatecontrol-agent.conf
     file_info:
