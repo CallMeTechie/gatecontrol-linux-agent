@@ -36,7 +36,10 @@ type netState struct {
 	appliedAt time.Time
 	fwOK      bool
 	fails     int
-	problem   string // as last told
+	problem   string // as last logged
+	told      string // what the plugin heard last (reported: whether it heard anything)
+	reported  bool
+	looked    bool
 
 	lastHandshake int64 // setting the peer up anew forgets it in the kernel
 }
@@ -116,19 +119,35 @@ func (a *Agent) supervise(ctx context.Context) {
 	} else {
 		a.net.fails++
 	}
-	if p == a.net.problem {
-		return
+	if p != a.net.problem || !a.net.looked {
+		a.net.problem, a.net.looked = p, true
+		if p == "" {
+			a.Log.Info("VPN connected", "interface", iface)
+		} else {
+			a.Log.Warn("VPN not connected", "problem", p)
+		}
 	}
-	a.net.problem = p
-	if p == "" {
-		a.Log.Info("VPN connected", "interface", iface)
-	} else {
-		a.Log.Warn("VPN not connected", "problem", p)
+	a.tellLocked(p)
+}
+
+// tellLocked asks for a heartbeat now when the plugin knows something else than p.
+func (a *Agent) tellLocked(p string) {
+	if !a.net.reported || a.net.told == p {
+		return
 	}
 	select {
 	case a.beat <- struct{}{}:
 	default:
 	}
+}
+
+// told notes what a report that arrived said about the tunnel — it may have changed while the report was on its way.
+func (a *Agent) told(r Register) {
+	p := a.vpnProblem()
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	a.net.told, a.net.reported = r.VPN.Problem, true
+	a.tellLocked(p)
 }
 
 // superviseLoop: every Check while all is well, else after 1, 2, 4 … seconds, at most every Check.

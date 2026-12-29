@@ -30,6 +30,7 @@ type fakeAPI struct {
 	calls  []call
 	answer map[string]string // "METHOD path" → JSON
 	errs   map[string]error
+	during func() // runs once while the first registration is under way
 }
 
 func (f *fakeAPI) Plugin(_ context.Context, method, path string, body, out any) error {
@@ -42,7 +43,14 @@ func (f *fakeAPI) Plugin(_ context.Context, method, path string, body, out any) 
 	f.calls = append(f.calls, call{method, path, b})
 	key := method + " " + path
 	ans, err := f.answer[key], f.errs[key]
+	during := f.during
+	if key == "POST host/register" {
+		f.during = nil
+	}
 	f.mu.Unlock()
+	if during != nil && key == "POST host/register" {
+		during()
+	}
 	if err != nil {
 		return err
 	}

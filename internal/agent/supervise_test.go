@@ -203,3 +203,41 @@ func TestSettingsGoInOnce(t *testing.T) {
 		t.Fatalf("applied %d times", k.applied)
 	}
 }
+
+// What counts is what the plugin was told, not what the service saw before: a handshake that is there at the first look
+// already makes no change for the service, but the registration may have said "interface" a moment earlier.
+func TestPluginHearsOfTheFirstTunnel(t *testing.T) {
+	last := func(f *fakeAPI) any {
+		all := append(f.find("POST", "host/register"), f.find("POST", "host/state")...)
+		v, _ := all[len(all)-1].body["vpn"].(map[string]any)
+		return v["connected"]
+	}
+	loop := func(a *Agent, start func(context.Context)) {
+		a.Timing = Timing{Heartbeat: time.Hour, RetryMin: time.Millisecond, RetryMax: time.Millisecond, Check: time.Hour}
+		ctx, cancel := context.WithTimeout(context.Background(), 300*time.Millisecond)
+		defer cancel()
+		start(ctx)
+		<-ctx.Done()
+	}
+	// registered first, then the tunnel
+	a, f, _, _, _ := superviseSetup(t)
+	loop(a, func(ctx context.Context) {
+		go a.registerLoop(ctx)
+		time.Sleep(50 * time.Millisecond)
+		go a.superviseLoop(ctx)
+	})
+	if last(f) != true {
+		t.Error("registered before the tunnel: the plugin still thinks it is missing")
+	}
+	// the tunnel comes up while the registration is on its way
+	a, f, _, _, _ = superviseSetup(t)
+	f.during = func() { a.supervise(context.Background()) }
+	loop(a, func(ctx context.Context) { go a.registerLoop(ctx) })
+	if last(f) != true {
+		t.Error("tunnel during the registration: the plugin still thinks it is missing")
+	}
+	// told once, no more
+	if n := len(f.find("POST", "host/state")); n != 1 {
+		t.Errorf("%d reports", n)
+	}
+}

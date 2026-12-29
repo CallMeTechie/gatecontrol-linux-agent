@@ -13,6 +13,8 @@ Releases entstehen automatisch beim Merge auf `main` (`.github/workflows/release
   Herzschlag, bis der Server es bestätigt. `share open` holt er höchstens 15 Minuten lang nach und nie gegen eine Sperre.
 * Eine neue Anmeldung (`enroll`) beginnt streng: nur mit Code, Bestätigung am Gerät, nichts freigegeben. Bisher blieben die
   Einstellungen und der Schlüssel der früheren Anmeldung bestehen, auch wenn das Gerät nun einer anderen Person gehört.
+* Steht das VPN schon beim ersten Blick des Dienstes, erfährt GateControl es sofort. Bisher stand das Gerät nach dem Start bis zu
+  einer Minute als „VPN nicht verbunden“ da.
 * `status`, `code` und `requests` sagen einem normalen Konto „Dafür sind Administratorrechte nötig: sudo …“, statt den
   Dienst für tot zu erklären. Die Rechte am Socket bleiben, wie sie sind.
 * Handbuch: Einrichten mit einer Zeile (`wget … /agent.sh | sh -s -- <code>`), ausgeliefert vom eigenen GateControl.

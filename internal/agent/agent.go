@@ -308,7 +308,8 @@ func (a *Agent) body(withName bool) Register {
 func (a *Agent) register(ctx context.Context) error {
 	a.detectNow(ctx)
 	var ans HostAnswer
-	if err := a.API.Plugin(ctx, http.MethodPost, "host/register", a.body(true), &ans); err != nil {
+	b := a.body(true)
+	if err := a.API.Plugin(ctx, http.MethodPost, "host/register", b, &ans); err != nil {
 		a.mu.Lock()
 		a.registered = false
 		a.problem = api.CodeOf(err)
@@ -318,6 +319,7 @@ func (a *Agent) register(ctx context.Context) error {
 		a.mu.Unlock()
 		return err
 	}
+	a.told(b)
 	a.mu.Lock()
 	a.registered, a.host, a.problem, a.lastOK = true, ans, "", a.now()
 	a.shareMode, a.allowOpen = ans.Host.ShareMode, ans.Host.AllowOpen
@@ -398,9 +400,11 @@ func (a *Agent) registerLoop(ctx context.Context) {
 func (a *Agent) heartbeat(ctx context.Context) error {
 	a.detectNow(ctx)
 	var ans StateAnswer
-	if err := a.API.Plugin(ctx, http.MethodPost, "host/state", a.body(false), &ans); err != nil {
+	b := a.body(false)
+	if err := a.API.Plugin(ctx, http.MethodPost, "host/state", b, &ans); err != nil {
 		return err
 	}
+	a.told(b)
 	a.mu.Lock()
 	a.lastOK = a.now()
 	a.shareMode, a.allowOpen = ans.ShareMode, ans.AllowOpen
