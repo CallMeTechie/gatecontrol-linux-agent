@@ -96,3 +96,25 @@ jobs:
           sudo systemctl daemon-reload
           systemd-analyze security gatecontrol-agent.service --no-pager || true
           systemd-analyze security gatecontrol-agent-ssh.service --no-pager || true
+
+  boot:
+    name: Tunnel after a restart (systemd, real WireGuard)
+    needs: build
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+      - uses: actions/download-artifact@v4
+        with: { name: packages-amd64, path: dist }
+      - run: shellcheck test/boot/run.sh
+      - run: sudo modprobe wireguard
+      - name: Start without DNS, restart, deleted interface, moved server
+        run: sudo env "PATH=$PATH" test/boot/run.sh dist/*.deb
+      - name: Counter check with 1.1.0 (there the tunnel stays away)
+        run: |
+          curl -fsSL --retry 3 -o /tmp/old.deb https://github.com/CallMeTechie/gatecontrol-linux-agent/releases/download/v1.1.0/gatecontrol-agent_amd64.deb
+          echo '6e63a8d9cb4a92a0a47649c5777999e6536e416bebdc8929cf0994f3769fad44  /tmp/old.deb' | sha256sum -c
+          sudo env "PATH=$PATH" GC_BOOT_BUG=1 test/boot/run.sh /tmp/old.deb

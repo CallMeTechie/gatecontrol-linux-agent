@@ -52,6 +52,14 @@ func Apply(iface string, w *config.WG) error {
 	if err := netlink.AddrReplace(link, addr); err != nil {
 		return fmt.Errorf("wg: address: %w", err)
 	}
+	// the address of an earlier enrollment would stay the source of what this computer sends
+	if old, err := netlink.AddrList(link, netlink.FAMILY_V4); err == nil {
+		for i := range old {
+			if !old[i].IP.Equal(addr.IP) {
+				_ = netlink.AddrDel(link, &old[i])
+			}
+		}
+	}
 	if err := netlink.LinkSetUp(link); err != nil {
 		return err
 	}

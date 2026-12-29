@@ -83,8 +83,16 @@ type Register struct {
 	OS         detect.OS   `json:"os"`
 	SSH        SSHInfo     `json:"ssh"`
 	Desktop    DesktopInfo `json:"desktop"`
+	VPN        *VPNInfo    `json:"vpn,omitempty"` // older plugins ignore it
 	ShareMode  string      `json:"shareMode,omitempty"`
 	Online     bool        `json:"online,omitempty"`
+}
+
+// VPNInfo tells the plugin whether the tunnel really stands: the reports go over the public address and arrive without it.
+type VPNInfo struct {
+	Connected     bool   `json:"connected"`
+	Problem       string `json:"problem,omitempty"`       // VPNDNS …
+	LastHandshake string `json:"lastHandshake,omitempty"` // RFC 3339
 }
 
 // HostAnswer of host/register.
@@ -157,6 +165,7 @@ type Status struct {
 	AllowOpen   bool          `json:"allowOpen"`
 	Confirm     string        `json:"confirm"`
 	VPN         VPNStatus     `json:"vpn"`
+	Firewall    bool          `json:"firewall"`
 	SSH         SSHInfo       `json:"ssh"`
 	Desktop     DesktopInfo   `json:"desktop"`
 	Code        *Code         `json:"code,omitempty"`
@@ -173,6 +182,8 @@ type VPNStatus struct {
 	Up            bool      `json:"up"`
 	Address       string    `json:"address,omitempty"`
 	LastHandshake time.Time `json:"lastHandshake,omitempty"`
+	Connected     bool      `json:"connected"`
+	Problem       string    `json:"problem,omitempty"` // VPNDNS …
 }
 
 // PendingView of a request waiting at this device (confirm ask).
