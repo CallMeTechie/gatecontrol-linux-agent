@@ -355,7 +355,7 @@ func TestShareOpenCatchesUpCarefully(t *testing.T) {
 		a.cfg = cfg
 		_ = a.register(ctx)
 		_ = a.deliverShare(ctx, false) // as registerLoop does
-		f.server("code", true) // allowing it again does not switch it on
+		f.server("code", true)         // allowing it again does not switch it on
 		_ = a.heartbeat(ctx)
 		_ = a.heartbeat(ctx)
 		if got := f.puts(); len(got) != x.want {
