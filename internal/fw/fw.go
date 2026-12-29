@@ -129,6 +129,13 @@ func (f *Firewall) Setup(ctx context.Context, s Spec) error {
 	return f.run.Run(ctx, Ruleset(s))
 }
 
+// Present asks whether the table is still there ("nft flush ruleset", a restart of nftables.service).
+func (f *Firewall) Present(ctx context.Context) bool {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return f.run.Run(ctx, "list table inet "+Table+"\n") == nil
+}
+
 // Open lets allow reach port for the session key until `until` (≤ 8 h).
 func (f *Firewall) Open(ctx context.Context, key, allow string, port int, until time.Time) error {
 	if !SessionKeyRE.MatchString(key) {

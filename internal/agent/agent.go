@@ -31,11 +31,12 @@ type Timing struct {
 	RetryMin    time.Duration
 	RetryMax    time.Duration
 	PluginRetry time.Duration
+	Check       time.Duration // the tunnel and the firewall
 }
 
 // DefaultTiming as in the contract.
 var DefaultTiming = Timing{Heartbeat: 60 * time.Second, ConfigCheck: 5 * time.Minute, RequestWait: 30 * time.Second,
-	RetryMin: time.Second, RetryMax: 5 * time.Minute, PluginRetry: time.Hour}
+	RetryMin: time.Second, RetryMax: 5 * time.Minute, PluginRetry: time.Hour, Check: 30 * time.Second}
 
 // unavailable: the plugin is missing, stopped or too old — keep the VPN, try again later.
 var unavailable = map[string]bool{"not_found": true, "not_running": true, "offline": true, "http_404": true, "http_503": true, "plugin_not_found": true}
@@ -74,7 +75,9 @@ type Agent struct {
 	desk       DesktopInfo
 	acks       []int64
 	codeTimer  *time.Timer
-	sshAns     *SSHAnswer // the ssh part of the last answer (keys, from, the switch in the plugin)
+	net        netState
+	beat       chan struct{} // the state of the tunnel changed: tell the plugin now
+	sshAns     *SSHAnswer    // the ssh part of the last answer (keys, from, the switch in the plugin)
 }
 
 // New makes the agent from what is on disk.
@@ -92,7 +95,7 @@ func New(store config.Store, a API, t Tunnel, f *fw.Firewall, sys *detect.System
 		return nil, err
 	}
 	return &Agent{Store: store, API: a, Tunnel: t, FW: f, Sys: sys, Log: log, Timing: DefaultTiming, Now: time.Now,
-		cfg: cfg, wgc: w, st: st, waiting: map[string]pending{}, shareMode: cfg.ShareMode, push: "starting"}, nil
+		cfg: cfg, wgc: w, st: st, waiting: map[string]pending{}, shareMode: cfg.ShareMode, push: "starting", beat: make(chan struct{}, 1)}, nil
 }
 
 func (a *Agent) now() time.Time { return a.Now() }
@@ -102,17 +105,12 @@ func (a *Agent) Run(ctx context.Context) error {
 	a.mu.Lock()
 	a.since = a.now()
 	a.mu.Unlock()
-	if err := a.tunnelUp(); err != nil {
-		a.Log.Error("WireGuard not up", "interface", a.cfg.Interface, "err", err)
-	}
-	if err := a.firewallSetup(ctx); err != nil {
-		a.Log.Error("firewall not set up", "err", err)
-	}
 	var wgDone sync.WaitGroup
 	start := func(fn func(context.Context)) {
 		wgDone.Add(1)
 		go func() { defer wgDone.Done(); fn(ctx) }()
 	}
+	start(a.superviseLoop)
 	start(a.registerLoop)
 	start(a.pushLoop)
 	start(a.configLoop)
@@ -138,7 +136,11 @@ func (a *Agent) tunnelUp() error {
 	if cfg.WGMode != config.WGNetlink {
 		return nil // wg-quick@<iface> holds the tunnel
 	}
-	return a.Tunnel.Apply(cfg.Interface, w)
+	err := a.Tunnel.Apply(cfg.Interface, w)
+	a.mu.Lock()
+	a.net.applied, a.net.applyErr, a.net.appliedAt = err == nil, err, a.now()
+	a.mu.Unlock()
+	return err
 }
 
 // spec of the firewall from the settings.
@@ -295,7 +297,7 @@ func (a *Agent) detectNow(ctx context.Context) {
 func (a *Agent) body(withName bool) Register {
 	a.mu.Lock()
 	defer a.mu.Unlock()
-	r := Register{Platform: "linux", AppVersion: version.Version, OS: a.Sys.OSOf(), SSH: a.reports, Desktop: a.desk}
+	r := Register{Platform: "linux", AppVersion: version.Version, OS: a.Sys.OSOf(), SSH: a.reports, Desktop: a.desk, VPN: a.vpnInfoLocked()}
 	if withName {
 		r.Name = a.cfg.Name
 		if a.st.ShareSent != "" && a.st.ShareSent != a.cfg.ShareMode {
@@ -387,7 +389,7 @@ func (a *Agent) registerLoop(ctx context.Context) {
 		}
 		fails = 0
 		for ctx.Err() == nil {
-			if !sleep(ctx, a.Timing.Heartbeat) {
+			if !a.waitBeat(ctx) {
 				return
 			}
 			if err := a.heartbeat(ctx); err != nil {
@@ -507,7 +509,7 @@ func (a *Agent) configLoop(ctx context.Context) {
 			continue
 		}
 		if err := a.tunnelUp(); err != nil {
-			a.Log.Error("WireGuard not updated", "err", err)
+			a.Log.Error("WireGuard not updated — trying again", "err", err)
 		} else {
 			a.Log.Info("WireGuard config updated")
 		}
@@ -756,7 +758,12 @@ func (a *Agent) Status() Status {
 	s.VPN.Up, s.VPN.Address = t.Up, t.Address
 	if t.LastHandshake > 0 {
 		s.VPN.LastHandshake = time.Unix(t.LastHandshake, 0)
+	} else if a.net.lastHandshake > 0 {
+		s.VPN.LastHandshake = time.Unix(a.net.lastHandshake, 0)
 	}
+	s.VPN.Problem = a.vpnProblemLocked(t)
+	s.VPN.Connected = s.VPN.Problem == ""
+	s.Firewall = a.net.fwOK
 	s.Requests = a.pendingLocked()
 	return s
 }

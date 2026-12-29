@@ -151,6 +151,8 @@ gatecontrol-agent status
     Desktop ......... an · wayvnc · vnc 5900 · nur mit Code
 ```
 
+Der Dienst prüft VPN und Firewall alle 30 Sekunden und stellt sie von selbst wieder her. Fehlt das VPN, nennt die Zeile den Grund.
+
 `status --json` für Skripte. Das Protokoll steht im Journal: `journalctl -u gatecontrol-agent` (ohne Token,
 Schlüssel und Codes). Mehr Ausgabe: `GATECONTROL_AGENT_LOG=debug` in einer Drop-in-Datei des Dienstes.
 
@@ -189,6 +191,8 @@ Paketquelle.
 | keine Freigabe erlaubt (`no_share_right`) | Admin: Recht „Eigene Geräte freigeben“ |
 | Plugin fehlt (`http_404`) | Fernzugriff ≥ 1.6.0 installieren; der Agent hält bis dahin nur das VPN |
 | Dienst antwortet nicht | `systemctl status gatecontrol-agent`, `journalctl -u gatecontrol-agent` |
+| `status`: VPN „nicht verbunden · … DNS“ | Der Name des Servers lässt sich nicht auflösen. DNS am Rechner prüfen (`getent hosts <server>`); der Agent versucht es von selbst weiter |
+| `status`: VPN „nicht verbunden · der Server antwortet nicht“ | UDP-Port des VPN offen? Firewall am Server und im eigenen Netz prüfen |
 | WireGuard geht nicht (`wg_failed`) | Kernel-Modul `wireguard`; sonst `enroll --wg wg-quick` |
 | SSH-Schlüssel nicht eingetragen (`account_not_allowed`) | `sudo gatecontrol-agent ssh allow <konto>` |
 | `authorized_keys_failed` | `~/.ssh` oder `authorized_keys` ist ein Symlink oder gehört einem anderen Konto; `journalctl -u gatecontrol-agent-ssh` |

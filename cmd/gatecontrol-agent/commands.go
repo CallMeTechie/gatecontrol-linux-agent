@@ -377,11 +377,31 @@ func (a *app) onOff(b bool) string {
 	return a.t("aus", "off")
 }
 
+// vpnProblem says why the tunnel does not stand.
+func (a *app) vpnProblem(code string) string {
+	switch code {
+	case agent.VPNDNS:
+		return a.t("die Adresse des Servers lässt sich nicht auflösen (DNS), neuer Versuch läuft", "the server's address does not resolve (DNS), trying again")
+	case agent.VPNInterface:
+		return a.t("die WireGuard-Schnittstelle fehlt, neuer Versuch läuft (journalctl -u gatecontrol-agent)", "the WireGuard interface is missing, trying again (journalctl -u gatecontrol-agent)")
+	case agent.VPNConnecting:
+		return a.t("wartet auf die erste Antwort des Servers", "waiting for the server's first answer")
+	case agent.VPNNoHandshake:
+		return a.t("der Server antwortet nicht (UDP-Port offen?), neuer Versuch läuft", "the server does not answer (UDP port open?), trying again")
+	}
+	return code
+}
+
 func (a *app) renderStatus(s agent.Status, now time.Time) {
 	de := a.lang == "de"
 	fmt.Fprintf(a.out, "  gatecontrol-agent %s · %s %s · %s\n", s.Version, a.t("läuft seit", "running for"), ago(now.Sub(s.Since), de), s.Name)
 	vpn := a.t("nicht verbunden", "not connected")
-	if s.VPN.Up {
+	if s.VPN.Problem != "" {
+		vpn += " · " + a.vpnProblem(s.VPN.Problem)
+		if !s.VPN.LastHandshake.IsZero() {
+			vpn += " · " + a.t("letzter Handshake vor ", "last handshake ") + ago(now.Sub(s.VPN.LastHandshake), de) + a.t("", " ago")
+		}
+	} else if s.VPN.Up {
 		vpn = a.t("verbunden", "connected") + " · " + s.VPN.Address
 		if !s.VPN.LastHandshake.IsZero() {
 			vpn += " · " + a.t("Handshake vor ", "handshake ") + ago(now.Sub(s.VPN.LastHandshake), de) + a.t("", " ago")
