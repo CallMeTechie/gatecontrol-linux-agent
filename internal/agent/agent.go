@@ -877,38 +877,38 @@ func (a *Agent) reload(ctx context.Context, setShare, ssh bool) (*ReloadAnswer, 
 	return r, nil
 }
 
-// openFresh: a "share open" that did not get through is caught up on this long, not later (somebody may have thought again).
-const openFresh = 15 * time.Minute
-
-// deliverShare tells the plugin what `share open|code` set and is not confirmed yet — whether the service, the plugin or the
-// network did not answer then. In doubt the stricter way: "code" is told until the server names it, "open" only while it is
-// fresh and never against the lock of an administrator (allowing it again later does not switch it on).
+// deliverShare tells the plugin what `share open|code` set (now: the command waits for it) and is not confirmed yet. The
+// stricter way is never lost: "code" is told with every report until the server names it. "open" counts only at once: whether an
+// administrator locked and allowed it again in the meantime cannot be known here, so the person repeats the command.
 func (a *Agent) deliverShare(ctx context.Context, now bool) error {
 	a.mu.Lock()
-	mode, seq, server, lock := a.cfg.ShareMode, a.cfg.ShareSeq, a.shareMode, !a.allowOpen
+	mode, seq, server := a.cfg.ShareMode, a.cfg.ShareSeq, a.shareMode
 	waits := seq != a.st.ShareSeq
 	a.mu.Unlock()
 	if !waits && !now {
 		return nil
 	}
-	stale := mode == "open" && !now && (lock || a.now().Sub(time.Unix(0, seq)) > openFresh)
 	var err error
-	if server != mode && !stale {
-		var ans struct {
-			ShareMode string `json:"shareMode"`
+	if mode == "code" || now {
+		if server != mode {
+			var ans struct {
+				ShareMode string `json:"shareMode"`
+			}
+			err = a.API.Plugin(ctx, http.MethodPut, "host/share", map[string]string{"shareMode": mode}, &ans)
+			if err == nil && ans.ShareMode != "" && ans.ShareMode != mode {
+				err = &api.Error{Code: "share_not_confirmed", Text: "the server still says " + ans.ShareMode}
+			}
 		}
-		err = a.API.Plugin(ctx, http.MethodPut, "host/share", map[string]string{"shareMode": mode}, &ans)
-		if err == nil && ans.ShareMode != "" && ans.ShareMode != mode {
-			err = &api.Error{Code: "share_not_confirmed", Text: "the server still says " + ans.ShareMode}
+		if err != nil && mode == "code" {
+			return err
 		}
-	}
-	dropped := mode == "open" && (stale || api.CodeOf(err) == "not_allowed")
-	if err != nil && !dropped {
-		return err
+	} else {
+		a.Log.Warn("share open did not get through when it was set — not made up for, run it again")
+		mode = server
 	}
 	a.mu.Lock()
 	defer a.mu.Unlock()
-	if err == nil && !stale {
+	if err == nil {
 		a.shareMode = mode
 	}
 	if a.st.ShareSeq != seq {

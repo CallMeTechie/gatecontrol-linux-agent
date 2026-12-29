@@ -17,6 +17,7 @@ import (
 	"github.com/CallMeTechie/gatecontrol-linux-agent/internal/agent"
 	"github.com/CallMeTechie/gatecontrol-linux-agent/internal/api"
 	"github.com/CallMeTechie/gatecontrol-linux-agent/internal/config"
+	"github.com/CallMeTechie/gatecontrol-linux-agent/internal/sshhelper"
 )
 
 func testApp(t *testing.T, lang string, uid int) (*app, *bytes.Buffer, *bytes.Buffer) {
@@ -253,6 +254,9 @@ func TestEnrollStartsStrict(t *testing.T) {
 	if err := a.store.SaveAgent(old); err != nil {
 		t.Fatal(err)
 	}
+	if err := sshhelper.SaveAccounts(a.store.P.SSHAccounts(), []string{"daemon", "kim"}, -1); err != nil {
+		t.Fatal(err)
+	}
 	a.in = strings.NewReader("7F3A-91C2-0B5D-E448\n")
 	if code := a.exitCode(a.main(context.Background(), []string{"enroll", url, "--code-stdin"})); code != exitOK {
 		t.Fatalf("exit %d %s", code, e.String())
@@ -262,7 +266,31 @@ func TestEnrollStartsStrict(t *testing.T) {
 		t.Fatal(err)
 	}
 	st, _ := a.store.LoadState()
+	// the accounts released for the switch in Fernzugriff were released for the earlier owner
+	if list, err := sshhelper.LoadAccounts(a.store.P.SSHAccounts()); err != nil || len(list) != 0 {
+		t.Fatalf("%v %v", list, err)
+	}
 	if cfg.ShareMode != "code" || cfg.Confirm != config.ConfirmAsk || cfg.SSH.Enabled || cfg.Desktop.Enabled || cfg.ShareSeq != st.ShareSeq {
 		t.Fatalf("%+v %+v", cfg, st)
+	}
+}
+
+// Signing off takes the released accounts back too.
+func TestUnenrollForgetsAccounts(t *testing.T) {
+	a, _, _ := testApp(t, "en", 0)
+	a.sys = &fakeSys{}
+	cfg := &config.Agent{Server: "https://g.example", Name: "x", Interface: "gc-notthere"}
+	cfg.Defaults()
+	if err := a.store.SaveAgent(cfg); err != nil {
+		t.Fatal(err)
+	}
+	if err := sshhelper.SaveAccounts(a.store.P.SSHAccounts(), []string{"kim"}, -1); err != nil {
+		t.Fatal(err)
+	}
+	if err := a.store.RemoveAll(); err != nil {
+		t.Fatal(err)
+	}
+	if list, _ := sshhelper.LoadAccounts(a.store.P.SSHAccounts()); len(list) != 0 {
+		t.Fatal(list)
 	}
 }

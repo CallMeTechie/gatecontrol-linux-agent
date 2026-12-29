@@ -348,31 +348,41 @@ func TestShareCodeIsNeverLost(t *testing.T) {
 	}
 }
 
-// "share open" is caught up on too, but only while it is fresh and never against a lock of an administrator.
-func TestShareOpenCatchesUpCarefully(t *testing.T) {
+// "share open" counts only when it gets through at once. The agent cannot know whether an administrator locked and allowed
+// again in the meantime, and no clock tells it for sure: it is never caught up on, the person repeats the command.
+func TestShareOpenIsNeverCaughtUpOn(t *testing.T) {
 	ctx := context.Background()
-	for name, x := range map[string]struct {
-		allow bool
-		age   time.Duration
-		want  int
-	}{"fresh": {true, time.Minute, 1}, "old": {true, time.Hour, 0}, "locked": {false, time.Minute, 0}} {
+	for name, at := range map[string]time.Duration{"just now": 0, "a minute ago": -time.Minute, "clock ahead": time.Hour} {
+		// the service was down when the command ran
 		a, f, _ := setup(t, config.ConfirmCode)
-		f.server("code", x.allow)
-		cli(t, a, "open", a.now().Add(-x.age))
-		cfg, _ := a.Store.LoadAgent()
-		a.cfg = cfg
+		f.server("code", true)
+		cli(t, a, "open", a.now().Add(at))
+		a.cfg, _ = a.Store.LoadAgent()
 		_ = a.register(ctx)
-		_ = a.deliverShare(ctx, false) // as registerLoop does
-		f.server("code", true)         // allowing it again does not switch it on
+		_ = a.deliverShare(ctx, false)
 		_ = a.heartbeat(ctx)
-		_ = a.heartbeat(ctx)
-		if got := f.puts(); len(got) != x.want {
-			t.Errorf("%s: %v", name, got)
+		if got := f.puts(); len(got) != 0 {
+			t.Errorf("%s, service down: %v", name, got)
 		}
-		for _, c := range f.find("POST", "host/register") {
-			if c.body["shareMode"] != nil {
-				t.Errorf("%s: register carries %v", name, c.body["shareMode"])
-			}
+		// the plugin did not answer
+		a, f, _ = setup(t, config.ConfirmCode)
+		f.server("code", true)
+		cli(t, a, "open", a.now().Add(at))
+		f.errs["PUT host/share"] = &api.Error{Status: 503, Code: "not_running"}
+		if _, err := a.reload(ctx, true, false); err == nil {
+			t.Errorf("%s: the command must say that it did not get through", name)
+		}
+		delete(f.errs, "PUT host/share")
+		_ = a.heartbeat(ctx)
+		_ = a.heartbeat(ctx)
+		if got := f.puts(); len(got) != 1 {
+			t.Errorf("%s, plugin down: %v", name, got)
+		}
+		// said again it counts
+		f.answer["PUT host/share"] = `{"shareMode":"open"}`
+		cli(t, a, "open", a.now().Add(at+time.Second))
+		if _, err := a.reload(ctx, true, false); err != nil || a.shareModeNow() != "open" {
+			t.Errorf("%s: %v %s", name, err, a.shareModeNow())
 		}
 	}
 	// set up before 1.2: nothing waits, a switch in GateControl stays

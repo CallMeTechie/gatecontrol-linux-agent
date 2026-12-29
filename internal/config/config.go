@@ -342,7 +342,7 @@ func (s Store) SaveState(st *State) error { return writeJSON(s.P.StateFile(), st
 // accounts stays: it is the decision of the machine's administrator).
 func (s Store) RemoveAll() error {
 	var errs []error
-	for _, f := range []string{s.P.TokenFile(), s.P.WGFile(), s.P.StateFile(), s.P.AgentFile(), s.P.SSHWant(), s.P.SSHApply(), s.P.SSHStatus()} {
+	for _, f := range []string{s.P.TokenFile(), s.P.WGFile(), s.P.StateFile(), s.P.AgentFile(), s.P.SSHAccounts(), s.P.SSHWant(), s.P.SSHApply(), s.P.SSHStatus()} {
 		if err := os.Remove(f); err != nil && !errors.Is(err, os.ErrNotExist) {
 			errs = append(errs, err)
 		}

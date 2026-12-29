@@ -269,6 +269,10 @@ func (a *app) enroll(ctx context.Context, args []string) error {
 	if old != nil {
 		sshhelper.RemoveEverywhere(a.store.P, old.SSH.User)
 	}
+	// nor the accounts released for the switch in Fernzugriff
+	if err := os.Remove(a.store.P.SSHAccounts()); err != nil && !errors.Is(err, os.ErrNotExist) {
+		return err
+	}
 	if err := a.store.SaveToken(res.Token); err != nil {
 		return err
 	}
@@ -616,6 +620,9 @@ func (a *app) share(ctx context.Context, args []string) error {
 	a.chgrpService(a.store.P.AgentFile())
 	var r agent.ReloadAnswer
 	if err := a.callStarting(ctx, "reload", map[string]bool{"setShare": what == "open" || what == "code", "ssh": what == "ssh"}, &r); err != nil {
+		if what == "open" {
+			fmt.Fprintln(a.errw, a.t("„Ohne Code“ ist nicht angekommen und wird nicht nachgeholt. Führe den Befehl noch einmal aus.", "“No code” did not get through and is not made up for. Run the command again."))
+		}
 		return err
 	}
 	switch what {

@@ -46,7 +46,7 @@ Options: `--name <device name>` (default: host name), `--wg wg-quick` (when netl
 container; needs `wireguard-tools`), `--interface <name>` (default `wg-gc`). The agent routes **only GateControl's
 VPN network** – no default route, no DNS.
 
-Running `enroll` again starts anew: code only, confirmation at the device, nothing shared. Then run `share …` once more.
+Running `enroll` again starts anew: code only, confirmation at the device, nothing shared, no account released. Then run `share …` and `ssh allow …` once more.
 
 ## 3. Share SSH
 
@@ -119,7 +119,7 @@ session for exactly one address (≤ 8 h), everything else on those ports from t
 ## 8. Sign off
 
 `sudo gatecontrol-agent unenroll` signs off at the plugin and removes interface, firewall table, GateControl's SSH
-lines from every released account and all files (the list of released accounts stays). Also lock the device under **My devices** so its token becomes invalid.
+lines from every released account and all files (the list of released accounts too). Also lock the device under **My devices** so its token becomes invalid.
 
 ## 9. Errors
 

@@ -10,8 +10,9 @@ Releases entstehen automatisch beim Merge auf `main` (`.github/workflows/release
 * `ssh account create` bricht nicht mehr ab, wenn es das Konto schon gibt. Es bleibt unverändert, `--sudo` gibt es dafür nicht.
 * `share …` direkt nach `enroll` wartet, bis der Dienst gestartet ist, statt mit „antwortet nicht“ zu enden.
 * `share code` geht nicht mehr verloren, wenn der Dienst oder das Plugin gerade nicht antwortet: Der Agent meldet es mit jedem
-  Herzschlag, bis der Server es bestätigt. `share open` holt er höchstens 15 Minuten lang nach und nie gegen eine Sperre.
-* Eine neue Anmeldung (`enroll`) beginnt streng: nur mit Code, Bestätigung am Gerät, nichts freigegeben. Bisher blieben die
+  Herzschlag, bis der Server es bestätigt. `share open` gilt nur, wenn es sofort ankommt; sonst sagt der Befehl, dass er zu wiederholen ist.
+* Eine neue Anmeldung (`enroll`) beginnt streng: nur mit Code, Bestätigung am Gerät, nichts freigegeben, auch die
+  Liste der freigegebenen Konten (`ssh allow`) ist leer, ebenso nach `unenroll`. Bisher blieben die
   Einstellungen und der Schlüssel der früheren Anmeldung bestehen, auch wenn das Gerät nun einer anderen Person gehört.
 * GateControl erfährt jede Änderung des VPN innerhalb von Sekunden: Der Dienst vergleicht laufend, was er zuletzt gemeldet hat,
   mit dem, was ist, und meldet es erneut, bis es ankommt. Bisher stand ein verbundenes Gerät bis zu einer Minute als „VPN

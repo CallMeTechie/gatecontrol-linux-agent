@@ -58,7 +58,7 @@ braucht `wireguard-tools`), `--interface <name>` (Standard `wg-gc`).
 Der Agent routet **nur das VPN-Netz** von GateControl – keine Standardroute, kein DNS. Der Rest des Rechners
 bleibt, wie er ist.
 
-Eine erneute Anmeldung mit `enroll` beginnt neu: nur mit Code, Bestätigung am Gerät, nichts freigegeben. Danach `share …` noch einmal ausführen.
+Eine erneute Anmeldung mit `enroll` beginnt neu: nur mit Code, Bestätigung am Gerät, nichts freigegeben, die Freigabeliste der Konten ist leer. Danach `share …` und `ssh allow …` noch einmal ausführen.
 
 ## 3. SSH freigeben
 
@@ -173,7 +173,7 @@ deren Sperre gewinnt sonst.
 ## 8. Abmelden
 
 `sudo gatecontrol-agent unenroll` meldet das Gerät beim Plugin ab, entfernt Schnittstelle, Firewall-Tabelle,
-GateControls SSH-Zeilen aus allen freigegebenen Konten und alle Dateien (die Freigabeliste der Konten bleibt). Sperre das Gerät zusätzlich unter **Meine Geräte**, damit sein Token
+GateControls SSH-Zeilen aus allen freigegebenen Konten und alle Dateien (auch die Freigabeliste der Konten). Sperre das Gerät zusätzlich unter **Meine Geräte**, damit sein Token
 ungültig wird.
 
 ## 9. Pakete, Paketquelle
