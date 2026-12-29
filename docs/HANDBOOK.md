@@ -92,19 +92,19 @@ credentials in the session; GateControl stores none.
 
 ## 5. Codes and confirmation
 
-* Default **code only**: `gatecontrol-agent code` shows the code (9 digits, 10 minutes, once). After each session
+* Default **code only**: `sudo gatecontrol-agent code` shows the code (9 digits, 10 minutes, once). After each session
   and when it runs out, the agent fetches a new one.
 * `sudo gatecontrol-agent share open` allows “No code for permitted people” (unless an administrator locked it);
   `share code` switches back.
 * **Confirmation at the device (default `ask`):** the code alone does not connect. Each request waits 30 seconds:
-  `gatecontrol-agent requests` shows it (so do `status` and the journal), `sudo gatecontrol-agent allow <id>` allows
+  `sudo gatecontrol-agent requests` shows it (so do `status` and the journal), `sudo gatecontrol-agent allow <id>` allows
   (`--view` view only), `sudo gatecontrol-agent deny <id>` declines.
 * **Only for devices without a screen and nobody at them:** `sudo gatecontrol-agent confirm code` – the code is then
   enough, whoever has it connects without being asked (the CLI warns). Back with `sudo gatecontrol-agent confirm ask`.
 
 ## 6. State
 
-`gatecontrol-agent status` (`--json` for scripts); the log is in the journal (`journalctl -u gatecontrol-agent`),
+`sudo gatecontrol-agent status` (`--json` for scripts); the log is in the journal (`journalctl -u gatecontrol-agent`),
 never with tokens, keys or codes.
 
 ## 7. Firewall

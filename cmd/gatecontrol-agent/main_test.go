@@ -4,6 +4,8 @@ import (
 	"bytes"
 	"context"
 	"errors"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 	"time"
@@ -193,5 +195,25 @@ func TestShareWaitsForTheService(t *testing.T) {
 	t0 := time.Now()
 	if code := a.exitCode(a.callStarting(context.Background(), "reload", nil, nil)); code != exitDaemon || time.Since(t0) < 50*time.Millisecond {
 		t.Fatalf("exit %d after %s", code, time.Since(t0))
+	}
+}
+
+// An ordinary account may not open the socket: that is not „the service does not answer“.
+func TestForbiddenIsNotUnreachable(t *testing.T) {
+	if os.Getuid() == 0 {
+		t.Skip("root opens every socket (internal/ctl tests the error itself)")
+	}
+	a, _, e := testApp(t, "de", 1000)
+	dir := filepath.Join(t.TempDir(), "run")
+	if err := os.Mkdir(dir, 0o000); err != nil {
+		t.Fatal(err)
+	}
+	_ = a.store.SaveToken("x")
+	a.store.P.Run = dir
+	for _, cmd := range []string{"status", "code", "requests"} {
+		e.Reset()
+		if code := a.exitCode(a.main(context.Background(), []string{cmd})); code != exitUsage || !strings.Contains(e.String(), "sudo gatecontrol-agent "+cmd) {
+			t.Fatalf("%s: exit %d %s", cmd, code, e.String())
+		}
 	}
 }

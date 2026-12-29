@@ -129,12 +129,12 @@ in der Sitzung ein; GateControl speichert sie nicht.
 
 ## 5. Codes und Bestätigung
 
-* Standard ist **nur mit Code**: `gatecontrol-agent code` zeigt den Code (9 Ziffern, 10 Minuten, einmal).
+* Standard ist **nur mit Code**: `sudo gatecontrol-agent code` zeigt den Code (9 Ziffern, 10 Minuten, einmal).
   Nach jeder Sitzung und nach Ablauf holt der Agent selbst einen neuen.
 * `sudo gatecontrol-agent share open` erlaubt „Ohne Code für Berechtigte“ (wenn der Admin es nicht sperrt),
   `share code` schaltet zurück.
 * **Bestätigung am Gerät (Standard `ask`):** Der Code allein verbindet nicht. Jede Anfrage wartet 30 Sekunden auf
-  dich: `gatecontrol-agent requests` zeigt sie (auch `status` und das Journal),
+  dich: `sudo gatecontrol-agent requests` zeigt sie (auch `status` und das Journal),
   `sudo gatecontrol-agent allow <id>` erlaubt (`--view` nur ansehen), `sudo gatecontrol-agent deny <id>` lehnt ab.
 * **Nur für Geräte ohne Bildschirm, an denen niemand sitzt:** `sudo gatecontrol-agent confirm code` – dann genügt der
   Code, wer ihn hat, verbindet sich ohne Rückfrage (die CLI warnt). Zurück mit `sudo gatecontrol-agent confirm ask`.
@@ -142,7 +142,7 @@ in der Sitzung ein; GateControl speichert sie nicht.
 ## 6. Zustand
 
 ```
-gatecontrol-agent status
+sudo gatecontrol-agent status
   gatecontrol-agent 1.0.0 · läuft seit 12 Tagen · pi-garten
   VPN ............... verbunden · 10.8.0.41 · Handshake vor 38 s
   Server ............ erreichbar · Fernzugriff · Gerät 100007

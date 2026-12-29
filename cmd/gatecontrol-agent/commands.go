@@ -490,8 +490,8 @@ func (a *app) code(ctx context.Context) error {
 		fmt.Sprintf("Give this code to the person helping you. It is valid for %d more minutes and only once.", left)))
 	var s agent.Status
 	if a.call(ctx, "status", nil, &s) == nil && s.Confirm != config.ConfirmCode {
-		fmt.Fprintln(a.out, a.t("Danach am Gerät bestätigen: sudo gatecontrol-agent allow <id> (gatecontrol-agent requests zeigt die Anfrage).",
-			"Then confirm at the device: sudo gatecontrol-agent allow <id> (gatecontrol-agent requests shows the request)."))
+		fmt.Fprintln(a.out, a.t("Danach am Gerät bestätigen: sudo gatecontrol-agent allow <id> (sudo gatecontrol-agent requests zeigt die Anfrage).",
+			"Then confirm at the device: sudo gatecontrol-agent allow <id> (sudo gatecontrol-agent requests shows the request)."))
 	}
 	return nil
 }
@@ -743,7 +743,7 @@ func (a *app) confirm(ctx context.Context, args []string) error {
 			"ACHTUNG: Ab jetzt genügt der Code. Wer ihn hat, verbindet sich ohne Rückfrage am Gerät. Nur für Geräte ohne Bildschirm, an denen niemand sitzt. Zurück: sudo gatecontrol-agent confirm ask",
 			"WARNING: From now on the code is enough. Whoever has it connects without being asked at the device. Only for devices without a screen and nobody at them. Back: sudo gatecontrol-agent confirm ask"))
 	} else {
-		fmt.Fprintln(a.out, a.t("Jede Anfrage wird am Gerät bestätigt (gatecontrol-agent requests, allow, deny).", "Every request is confirmed at the device (gatecontrol-agent requests, allow, deny)."))
+		fmt.Fprintln(a.out, a.t("Jede Anfrage wird am Gerät bestätigt (sudo gatecontrol-agent requests, allow, deny).", "Every request is confirmed at the device (sudo gatecontrol-agent requests, allow, deny)."))
 	}
 	return nil
 }

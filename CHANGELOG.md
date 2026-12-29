@@ -11,6 +11,8 @@ Releases entstehen automatisch beim Merge auf `main` (`.github/workflows/release
 * `share …` direkt nach `enroll` wartet, bis der Dienst gestartet ist, statt mit „antwortet nicht“ zu enden.
 * „Ohne Code für Berechtigte“ (`share open`) geht nicht mehr verloren, wenn der Dienst oder das Plugin gerade nicht
   antwortet: Der Agent holt die Meldung einmal nach. Eine spätere Sperre in GateControl bleibt bestehen.
+* `status`, `code` und `requests` sagen einem normalen Konto „Dafür sind Administratorrechte nötig: sudo …“, statt den
+  Dienst für tot zu erklären. Die Rechte am Socket bleiben, wie sie sind.
 * Handbuch: Einrichten mit einer Zeile (`wget … /agent.sh | sh -s -- <code>`), ausgeliefert vom eigenen GateControl.
 * · `enroll --code-stdin`, `ssh account create` accepts an existing account, `share` waits for the starting service and
   a missed `share open` is caught up on once.

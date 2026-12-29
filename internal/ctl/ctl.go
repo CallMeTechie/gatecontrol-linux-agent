@@ -9,6 +9,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"io/fs"
 	"net"
 	"os"
 	"syscall"
@@ -127,10 +128,16 @@ func (l *limited) Read(p []byte) (int, error) {
 // ErrUnreachable: the service does not answer.
 var ErrUnreachable = errors.New("daemon_unreachable")
 
+// ErrForbidden: the service may well run, but this account may not talk to it (the socket is for root and its group).
+var ErrForbidden = errors.New("daemon_forbidden")
+
 // Call sends one request and decodes the data into out.
 func Call(ctx context.Context, path, op string, args, out any) error {
 	d := net.Dialer{Timeout: 3 * time.Second}
 	c, err := d.DialContext(ctx, "unix", path)
+	if errors.Is(err, fs.ErrPermission) {
+		return ErrForbidden
+	}
 	if err != nil {
 		return ErrUnreachable
 	}

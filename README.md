@@ -51,8 +51,8 @@ sudo gatecontrol-agent enroll https://gate.example.org 7F3A-91C2-0B5D-E448   # C
 sudo gatecontrol-agent share ssh --as pi --tmux
 sudo gatecontrol-agent ssh allow wartung                       # Konto für den Schalter im Fernzugriff freigeben (nie root)
 sudo gatecontrol-agent share desktop                           # nur mit Desktop
-gatecontrol-agent status
-gatecontrol-agent code                                         # Code für die Person, die helfen soll
+sudo gatecontrol-agent status
+sudo gatecontrol-agent code                                         # Code für die Person, die helfen soll
 sudo gatecontrol-agent allow <id>                              # die Anfrage am Gerät bestätigen (Standard)
 ```
 
@@ -66,8 +66,8 @@ sudo gatecontrol-agent enroll https://gate.example.org 7F3A-91C2-0B5D-E448   # c
 sudo gatecontrol-agent share ssh --as alice --tmux
 sudo gatecontrol-agent ssh allow alice                         # release an account for the switch in Remote access (never root)
 sudo gatecontrol-agent share desktop
-gatecontrol-agent status
-gatecontrol-agent code
+sudo gatecontrol-agent status
+sudo gatecontrol-agent code
 sudo gatecontrol-agent allow <id>                              # confirm the request at the device (default)
 ```
 
