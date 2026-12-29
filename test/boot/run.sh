@@ -19,6 +19,8 @@ finish() {
   if [ "$rc" -ne 0 ]; then
     echo '--- FAILED ---'
     docker exec "$box" gatecontrol-agent status || true
+    docker exec "$box" wg show wg-gc endpoints || true
+    docker exec "$box" cat /etc/hosts || true
     docker exec "$box" journalctl --no-pager -n 60 -u gatecontrol-agent || true
     tail -n 20 "$work/mock.log" || true
   fi
@@ -41,6 +43,7 @@ until_ok() {
 # Through the tunnel and nothing else: the hub's address lies on this machine and answers over the docker bridge too. So the
 # ping is bound to the interface (no interface, no peer or no handshake: no answer).
 through() { docker exec "$box" ping -I wg-gc -c 1 -W 1 10.98.0.1; }
+endpoint_is() { docker exec "$box" wg show wg-gc endpoints | grep -F "$(printf '\t')$1:" >/dev/null; }
 says() { [ "$(reported)" = "$1" ]; }
 status_says() { docker exec "$box" gatecontrol-agent status --json | grep "\"problem\": \"$1\"" >/dev/null; }
 dns() { docker exec "$box" sh -c "grep -v vpn.example.test /etc/hosts >/tmp/h; [ -z '$1' ] || echo '$1 vpn.example.test' >>/tmp/h; cat /tmp/h >/etc/hosts"; }
@@ -86,7 +89,7 @@ sleep 15
 
 say 'DNS comes'
 dns "$gw"
-until_ok 45 'the tunnel stands without any help' through
+until_ok 70 'the tunnel stands without any help' through
 until_ok 20 'and is reported' says connected
 
 say 'a restart with everything in place'
@@ -102,9 +105,14 @@ until_ok 60 'the firewall table is back' docker exec "$box" nft list table inet 
 
 say 'the server moved: the old address is silent'
 dns 192.0.2.1
+# Go keeps /etc/hosts for 5 seconds (net/hosts.go, cacheMaxAge) and the step before may have looked the name up just now:
+# without this pause the tunnel would be set up with the old address once more — and rightly connect.
+sleep 6
 docker exec "$box" ip link delete wg-gc
-until_ok 90 'no answer is said' status_says no_handshake
+until_ok 45 'the tunnel points to the silent address' endpoint_is 192.0.2.1
+until_ok 60 'no answer is said' status_says no_handshake
 dns "$gw"
-until_ok 60 'the tunnel finds the new address' through
+until_ok 75 'the tunnel finds the new address' through
+endpoint_is "$gw" || fail 'connected, but not to the new address'
 until_ok 20 'and is reported' says connected
 say ok
