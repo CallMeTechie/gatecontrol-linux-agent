@@ -62,7 +62,6 @@ func main() {
 		w.Header().Set("Content-Type", "application/json")
 		_ = json.NewEncoder(w).Encode(v)
 	}
-	known := map[string]bool{"dns": true, "interface": true, "connecting": true, "no_handshake": true}
 	report := func(r *http.Request) {
 		var b struct {
 			VPN struct {
@@ -73,19 +72,28 @@ func main() {
 		_ = json.NewDecoder(r.Body).Decode(&b)
 		mu.Lock()
 		defer mu.Unlock()
-		switch {
-		case b.VPN.Connected:
+		// only words of this file, never what came in
+		last = "unknown"
+		switch b.VPN.Problem {
+		case "dns":
+			last = "dns"
+		case "interface":
+			last = "interface"
+		case "connecting":
+			last = "connecting"
+		case "no_handshake":
+			last = "no_handshake"
+		}
+		if b.VPN.Connected {
 			last = "connected"
-		case known[b.VPN.Problem]:
-			last = b.VPN.Problem
-		default:
-			last = "unknown"
 		}
 	}
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /vpn", func(w http.ResponseWriter, _ *http.Request) {
 		mu.Lock()
 		defer mu.Unlock()
+		w.Header().Set("Content-Type", "text/plain; charset=utf-8")
+		w.Header().Set("X-Content-Type-Options", "nosniff")
 		_, _ = fmt.Fprintln(w, last)
 	})
 	mux.HandleFunc("POST /api/v1/client/enroll", func(w http.ResponseWriter, _ *http.Request) {
