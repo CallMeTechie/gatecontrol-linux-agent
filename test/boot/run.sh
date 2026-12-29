@@ -38,7 +38,9 @@ until_ok() {
   for _ in $(seq "$n"); do if "$@" >/dev/null 2>&1; then echo "ok: $what"; return 0; fi; sleep 1; done
   fail "$what"
 }
-through() { docker exec "$box" ping -c 1 -W 1 10.98.0.1; }
+# Through the tunnel and nothing else: the hub's address lies on this machine and answers over the docker bridge too. So the
+# ping is bound to the interface (no interface, no peer or no handshake: no answer).
+through() { docker exec "$box" ping -I wg-gc -c 1 -W 1 10.98.0.1; }
 says() { [ "$(reported)" = "$1" ]; }
 status_says() { docker exec "$box" gatecontrol-agent status --json | grep "\"problem\": \"$1\"" >/dev/null; }
 dns() { docker exec "$box" sh -c "grep -v vpn.example.test /etc/hosts >/tmp/h; [ -z '$1' ] || echo '$1 vpn.example.test' >>/tmp/h; cat /tmp/h >/etc/hosts"; }
