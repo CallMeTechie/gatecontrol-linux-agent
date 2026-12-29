@@ -32,11 +32,12 @@ type Timing struct {
 	RetryMax    time.Duration
 	PluginRetry time.Duration
 	Check       time.Duration // the tunnel and the firewall
+	Look        time.Duration // how often the state of the tunnel is compared with what the plugin was told
 }
 
 // DefaultTiming as in the contract.
 var DefaultTiming = Timing{Heartbeat: 60 * time.Second, ConfigCheck: 5 * time.Minute, RequestWait: 30 * time.Second,
-	RetryMin: time.Second, RetryMax: 5 * time.Minute, PluginRetry: time.Hour, Check: 30 * time.Second}
+	RetryMin: time.Second, RetryMax: 5 * time.Minute, PluginRetry: time.Hour, Check: 30 * time.Second, Look: 3 * time.Second}
 
 // unavailable: the plugin is missing, stopped or too old — keep the VPN, try again later.
 var unavailable = map[string]bool{"not_found": true, "not_running": true, "offline": true, "http_404": true, "http_503": true, "plugin_not_found": true}
@@ -111,6 +112,7 @@ func (a *Agent) Run(ctx context.Context) error {
 		go func() { defer wgDone.Done(); fn(ctx) }()
 	}
 	start(a.superviseLoop)
+	start(a.watchLoop)
 	start(a.registerLoop)
 	start(a.pushLoop)
 	start(a.configLoop)
@@ -340,10 +342,10 @@ func (a *Agent) register(ctx context.Context) error {
 	return nil
 }
 
-func (a *Agent) backoff(n int) time.Duration {
+func (a *Agent) backoff(n int, most time.Duration) time.Duration {
 	d := a.Timing.RetryMin << min(n, 20)
-	if d > a.Timing.RetryMax || d <= 0 {
-		d = a.Timing.RetryMax
+	if d > most || d <= 0 {
+		d = most
 	}
 	return d/2 + time.Duration(rand.Int64N(int64(d/2)+1)) // #nosec G404 -- jitter only
 }
@@ -366,14 +368,15 @@ func (a *Agent) registerLoop(ctx context.Context) {
 		err := a.register(ctx)
 		if err != nil {
 			code := api.CodeOf(err)
-			wait := a.backoff(fails)
-			fails++
+			wait := a.backoff(fails, a.Timing.RetryMax)
 			if unavailable[code] {
-				wait = a.Timing.PluginRetry
+				// seconds at first — GateControl or the plugin may just be restarting —, later once an hour
+				wait = a.backoff(fails, a.Timing.PluginRetry)
 				a.Log.Warn("plugin Fernzugriff not available — only the VPN runs", "code", code)
 			} else {
 				a.Log.Warn("registering failed", "code", code, "err", err)
 			}
+			fails++
 			if !sleep(ctx, wait) {
 				return
 			}
@@ -383,16 +386,21 @@ func (a *Agent) registerLoop(ctx context.Context) {
 		if err := a.deliverShare(ctx, false); err != nil {
 			a.Log.Warn("share mode not delivered — trying again", "code", api.CodeOf(err), "err", err)
 		}
+		missed := 0
 		for ctx.Err() == nil {
-			if !a.waitBeat(ctx) {
+			// news of the tunnel go at once, after a failed report with growing pauses
+			if !a.waitBeat(ctx, min(a.backoff(missed, a.Timing.Heartbeat), a.Timing.Heartbeat)) {
 				return
 			}
 			if err := a.heartbeat(ctx); err != nil {
 				if c := api.CodeOf(err); c == "not_found" || unavailable[c] {
 					break // register again
 				}
+				missed++
 				a.Log.Warn("heartbeat failed", "code", api.CodeOf(err), "err", err)
+				continue
 			}
+			missed = 0
 		}
 	}
 }
@@ -539,7 +547,7 @@ func (a *Agent) pushLoop(ctx context.Context) {
 		if a.now().Sub(opened) > time.Minute {
 			fails = 0
 		}
-		wait := a.backoff(fails)
+		wait := a.backoff(fails, a.Timing.RetryMax)
 		fails++
 		switch code {
 		case "http_404", "push_disabled", "direct_not_allowed":
