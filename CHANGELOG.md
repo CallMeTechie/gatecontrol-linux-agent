@@ -4,6 +4,26 @@ Releases entstehen automatisch beim Merge auf `main` (`.github/workflows/release
 `[Unreleased]` wird dabei zur Version. · Releases are made automatically on a merge to `main`; the
 `[Unreleased]` section then becomes the version.
 
+## [Unreleased]
+
+* `enroll <server> --code-stdin` liest den Code von der Standardeingabe. So steht er nicht in der Prozessliste.
+* `ssh account create` bricht nicht mehr ab, wenn es das Konto schon gibt. Es bleibt unverändert, `--sudo` gibt es dafür nicht.
+* `share …` direkt nach `enroll` wartet, bis der Dienst gestartet ist, statt mit „antwortet nicht“ zu enden.
+* `share code` geht nicht mehr verloren, wenn der Dienst oder das Plugin gerade nicht antwortet: Der Agent meldet es mit jedem
+  Herzschlag, bis der Server es bestätigt. `share open` gilt nur, wenn es sofort ankommt; sonst sagt der Befehl, dass er zu wiederholen ist.
+* Eine neue Anmeldung (`enroll`) beginnt streng: nur mit Code, Bestätigung am Gerät, nichts freigegeben, auch die
+  Liste der freigegebenen Konten (`ssh allow`) ist leer, ebenso nach `unenroll`. Bisher blieben die
+  Einstellungen und der Schlüssel der früheren Anmeldung bestehen, auch wenn das Gerät nun einer anderen Person gehört.
+* GateControl erfährt jede Änderung des VPN innerhalb von Sekunden: Der Dienst vergleicht laufend, was er zuletzt gemeldet hat,
+  mit dem, was ist, und meldet es erneut, bis es ankommt. Bisher stand ein verbundenes Gerät bis zu einer Minute als „VPN
+  nicht verbunden“ da.
+* Nach einem Neustart von GateControl meldet sich der Agent in Sekunden zurück, nicht erst nach bis zu einer Stunde.
+* `status`, `code` und `requests` sagen einem normalen Konto „Dafür sind Administratorrechte nötig: sudo …“, statt den
+  Dienst für tot zu erklären. Die Rechte am Socket bleiben, wie sie sind.
+* Handbuch: Einrichten mit einer Zeile (`wget … /agent.sh | sh -s -- <code>`), ausgeliefert vom eigenen GateControl.
+* · `enroll --code-stdin`, `ssh account create` accepts an existing account, `share` waits for the starting service, a missed
+  `share code` is told until the server confirms it, and a new enrollment starts with nothing shared.
+
 ## [1.1.1] — 2026-12-29
 
 * **Nach einem Neustart des Rechners kommt das VPN zuverlässig zurück.** Bisher richtete der Dienst den Tunnel genau einmal

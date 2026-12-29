@@ -30,6 +30,7 @@ type fakeAPI struct {
 	calls  []call
 	answer map[string]string // "METHOD path" → JSON
 	errs   map[string]error
+	during func() // runs once while the first registration is under way
 }
 
 func (f *fakeAPI) Plugin(_ context.Context, method, path string, body, out any) error {
@@ -42,7 +43,14 @@ func (f *fakeAPI) Plugin(_ context.Context, method, path string, body, out any) 
 	f.calls = append(f.calls, call{method, path, b})
 	key := method + " " + path
 	ans, err := f.answer[key], f.errs[key]
+	during := f.during
+	if key == "POST host/register" {
+		f.during = nil
+	}
 	f.mu.Unlock()
+	if during != nil && key == "POST host/register" {
+		during()
+	}
 	if err != nil {
 		return err
 	}
@@ -274,5 +282,116 @@ func TestDefaultAsksAtTheDevice(t *testing.T) {
 	}
 	if r := a.Status().Requests; len(r) != 1 || r[0].ID != "rq_d" {
 		t.Fatalf("%+v", r)
+	}
+}
+
+// cli writes agent.json as `share open|code` does.
+func cli(t *testing.T, a *Agent, mode string, at time.Time) {
+	t.Helper()
+	cfg, err := a.Store.LoadAgent()
+	if err != nil {
+		t.Fatal(err)
+	}
+	cfg.ShareMode, cfg.ShareSeq = mode, at.UnixNano()
+	if err := a.Store.SaveAgent(cfg); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func (f *fakeAPI) server(mode string, allowOpen bool) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	o := map[bool]string{true: "true", false: "false"}[allowOpen]
+	f.answer["POST host/register"] = `{"host":{"deviceId":1,"state":"ready","shareMode":"` + mode + `","allowOpen":` + o + `}}`
+	f.answer["POST host/state"] = `{"shareMode":"` + mode + `","allowOpen":` + o + `,"pending":[]}`
+}
+
+func (f *fakeAPI) puts() (out []any) {
+	for _, c := range f.find("PUT", "host/share") {
+		out = append(out, c.body["shareMode"])
+	}
+	return out
+}
+
+// What the CLI set reaches the plugin even when the service or the plugin did not answer — above all the stricter way: a
+// "share code" is asked for with every report until the server confirms it.
+func TestShareCodeIsNeverLost(t *testing.T) {
+	a, f, _ := setup(t, config.ConfirmCode)
+	ctx := context.Background()
+	f.server("open", true)
+	cli(t, a, "code", a.now())
+	f.errs["PUT host/share"] = &api.Error{Status: 503, Code: "not_running"}
+	if _, err := a.reload(ctx, true, false); err == nil {
+		t.Fatal("the command must say that it did not get through")
+	}
+	_ = a.heartbeat(ctx)
+	// an answer that names another mode is no confirmation
+	delete(f.errs, "PUT host/share")
+	f.answer["PUT host/share"] = `{"shareMode":"open"}`
+	_ = a.heartbeat(ctx)
+	f.answer["PUT host/share"] = `{"shareMode":"code"}`
+	_ = a.heartbeat(ctx)
+	f.server("code", true)
+	_ = a.heartbeat(ctx)
+	_ = a.register(ctx)
+	if got := f.puts(); len(got) != 4 || got[3] != "code" {
+		t.Fatalf("%v", got)
+	}
+	if a.shareModeNow() != "code" {
+		t.Fatal(a.shareModeNow())
+	}
+	// a restart of the service in between keeps it too
+	st, _ := a.Store.LoadState()
+	cfg, _ := a.Store.LoadAgent()
+	if st.ShareSeq != cfg.ShareSeq {
+		t.Fatalf("%d %d", st.ShareSeq, cfg.ShareSeq)
+	}
+}
+
+// "share open" counts only when it gets through at once. The agent cannot know whether an administrator locked and allowed
+// again in the meantime, and no clock tells it for sure: it is never caught up on, the person repeats the command.
+func TestShareOpenIsNeverCaughtUpOn(t *testing.T) {
+	ctx := context.Background()
+	for name, at := range map[string]time.Duration{"just now": 0, "a minute ago": -time.Minute, "clock ahead": time.Hour} {
+		// the service was down when the command ran
+		a, f, _ := setup(t, config.ConfirmCode)
+		f.server("code", true)
+		cli(t, a, "open", a.now().Add(at))
+		a.cfg, _ = a.Store.LoadAgent()
+		_ = a.register(ctx)
+		_ = a.deliverShare(ctx, false)
+		_ = a.heartbeat(ctx)
+		if got := f.puts(); len(got) != 0 {
+			t.Errorf("%s, service down: %v", name, got)
+		}
+		// the plugin did not answer
+		a, f, _ = setup(t, config.ConfirmCode)
+		f.server("code", true)
+		cli(t, a, "open", a.now().Add(at))
+		f.errs["PUT host/share"] = &api.Error{Status: 503, Code: "not_running"}
+		if _, err := a.reload(ctx, true, false); err == nil {
+			t.Errorf("%s: the command must say that it did not get through", name)
+		}
+		delete(f.errs, "PUT host/share")
+		_ = a.heartbeat(ctx)
+		_ = a.heartbeat(ctx)
+		if got := f.puts(); len(got) != 1 {
+			t.Errorf("%s, plugin down: %v", name, got)
+		}
+		// said again it counts
+		f.answer["PUT host/share"] = `{"shareMode":"open"}`
+		cli(t, a, "open", a.now().Add(at+time.Second))
+		if _, err := a.reload(ctx, true, false); err != nil || a.shareModeNow() != "open" {
+			t.Errorf("%s: %v %s", name, err, a.shareModeNow())
+		}
+	}
+	// set up before 1.2: nothing waits, a switch in GateControl stays
+	a, f, _ := setup(t, config.ConfirmCode)
+	a.cfg.ShareMode = "open"
+	f.server("code", true)
+	_ = a.register(ctx)
+	_ = a.heartbeat(ctx)
+	if got := f.puts(); len(got) != 0 {
+		t.Fatalf("%v", got)
 	}
 }

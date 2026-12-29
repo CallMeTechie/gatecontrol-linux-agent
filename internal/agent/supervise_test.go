@@ -9,6 +9,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/CallMeTechie/gatecontrol-linux-agent/internal/api"
 	"github.com/CallMeTechie/gatecontrol-linux-agent/internal/config"
 	"github.com/CallMeTechie/gatecontrol-linux-agent/internal/fw"
 	"github.com/CallMeTechie/gatecontrol-linux-agent/internal/wg"
@@ -201,5 +202,104 @@ func TestSettingsGoInOnce(t *testing.T) {
 	a.supervise(context.Background())
 	if k.applied != 2 {
 		t.Fatalf("applied %d times", k.applied)
+	}
+}
+
+// What counts is what the plugin was told, not what the service saw before: a handshake that is there at the first look
+// already makes no change for the service, but the registration may have said "interface" a moment earlier.
+func TestPluginHearsOfTheFirstTunnel(t *testing.T) {
+	last := func(f *fakeAPI) any {
+		all := append(f.find("POST", "host/register"), f.find("POST", "host/state")...)
+		v, _ := all[len(all)-1].body["vpn"].(map[string]any)
+		return v["connected"]
+	}
+	loop := func(a *Agent, start func(context.Context)) {
+		a.Timing = Timing{Heartbeat: time.Hour, RetryMin: time.Millisecond, RetryMax: time.Millisecond, Check: time.Hour}
+		ctx, cancel := context.WithTimeout(context.Background(), 300*time.Millisecond)
+		defer cancel()
+		start(ctx)
+		<-ctx.Done()
+	}
+	// registered first, then the tunnel
+	a, f, _, _, _ := superviseSetup(t)
+	loop(a, func(ctx context.Context) {
+		go a.registerLoop(ctx)
+		time.Sleep(50 * time.Millisecond)
+		go a.superviseLoop(ctx)
+	})
+	if last(f) != true {
+		t.Error("registered before the tunnel: the plugin still thinks it is missing")
+	}
+	// the tunnel comes up while the registration is on its way
+	a, f, _, _, _ = superviseSetup(t)
+	f.during = func() { a.supervise(context.Background()) }
+	loop(a, func(ctx context.Context) { go a.registerLoop(ctx) })
+	if last(f) != true {
+		t.Error("tunnel during the registration: the plugin still thinks it is missing")
+	}
+	// told once, no more
+	if n := len(f.find("POST", "host/state")); n != 1 {
+		t.Errorf("%d reports", n)
+	}
+}
+
+// The state changes between two looks of the repair (up to Check apart), and a report may fail: what the plugin was told is
+// compared with what is, all the time, and told again until it arrives — without hammering a server that does not answer.
+func TestStateAlwaysArrives(t *testing.T) {
+	a, f, k, _, clock := superviseSetup(t)
+	a.Timing = Timing{Heartbeat: time.Hour, RetryMin: 5 * time.Millisecond, RetryMax: 5 * time.Millisecond, Check: time.Hour, Look: 2 * time.Millisecond}
+	k.silent = true
+	a.net.fails = 20 // the pauses of the repair have grown long, as after a while without an answer
+	a.supervise(context.Background())
+	*clock = clock.Add(time.Hour)
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	go a.superviseLoop(ctx)
+	go a.registerLoop(ctx)
+	go a.watchLoop(ctx)
+	said := func(want any) bool {
+		end := time.Now().Add(3 * time.Second)
+		for time.Now().Before(end) {
+			f.mu.Lock()
+			var got any
+			for _, c := range f.calls {
+				if v, ok := c.body["vpn"].(map[string]any); ok && f.errs[c.method+" "+c.path] == nil {
+					got = v["connected"]
+				}
+			}
+			f.mu.Unlock()
+			if got == want {
+				return true
+			}
+			time.Sleep(time.Millisecond)
+		}
+		return false
+	}
+	if !said(false) {
+		t.Fatal("a silent server is not told")
+	}
+	// the handshake comes by itself, long before the next repair
+	k.set(func() { k.hand = clock.Unix() })
+	if !said(true) {
+		t.Fatal("connected between two looks: not told")
+	}
+	// the report about the next change does not get through for a while
+	f.mu.Lock()
+	f.errs["POST host/state"] = &api.Error{Status: 503, Code: "bad_gateway"}
+	before := len(f.calls)
+	f.mu.Unlock()
+	k.set(func() { k.there = false })
+	time.Sleep(200 * time.Millisecond)
+	f.mu.Lock()
+	tried := len(f.calls) - before
+	f.errs["POST host/state"] = nil
+	delete(f.errs, "POST host/state")
+	f.calls = nil
+	f.mu.Unlock()
+	if tried < 2 || tried > 12 {
+		t.Fatalf("%d tries in 200 ms", tried)
+	}
+	if !said(false) {
+		t.Fatal("a failed report is not made up for")
 	}
 }

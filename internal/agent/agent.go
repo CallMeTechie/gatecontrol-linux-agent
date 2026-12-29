@@ -32,11 +32,12 @@ type Timing struct {
 	RetryMax    time.Duration
 	PluginRetry time.Duration
 	Check       time.Duration // the tunnel and the firewall
+	Look        time.Duration // how often the state of the tunnel is compared with what the plugin was told
 }
 
 // DefaultTiming as in the contract.
 var DefaultTiming = Timing{Heartbeat: 60 * time.Second, ConfigCheck: 5 * time.Minute, RequestWait: 30 * time.Second,
-	RetryMin: time.Second, RetryMax: 5 * time.Minute, PluginRetry: time.Hour, Check: 30 * time.Second}
+	RetryMin: time.Second, RetryMax: 5 * time.Minute, PluginRetry: time.Hour, Check: 30 * time.Second, Look: 3 * time.Second}
 
 // unavailable: the plugin is missing, stopped or too old — keep the VPN, try again later.
 var unavailable = map[string]bool{"not_found": true, "not_running": true, "offline": true, "http_404": true, "http_503": true, "plugin_not_found": true}
@@ -111,6 +112,7 @@ func (a *Agent) Run(ctx context.Context) error {
 		go func() { defer wgDone.Done(); fn(ctx) }()
 	}
 	start(a.superviseLoop)
+	start(a.watchLoop)
 	start(a.registerLoop)
 	start(a.pushLoop)
 	start(a.configLoop)
@@ -291,8 +293,7 @@ func (a *Agent) detectNow(ctx context.Context) {
 	a.mu.Unlock()
 }
 
-// body of host/register (withName) or host/state. shareMode only goes with a change of the CLI (share open|code):
-// a switch in the portal stays when the service restarts.
+// body of host/register (withName) or host/state. It never carries the share mode: see deliverShare.
 func (a *Agent) body(withName bool) Register {
 	a.mu.Lock()
 	defer a.mu.Unlock()
@@ -309,7 +310,8 @@ func (a *Agent) body(withName bool) Register {
 func (a *Agent) register(ctx context.Context) error {
 	a.detectNow(ctx)
 	var ans HostAnswer
-	if err := a.API.Plugin(ctx, http.MethodPost, "host/register", a.body(true), &ans); err != nil {
+	b := a.body(true)
+	if err := a.API.Plugin(ctx, http.MethodPost, "host/register", b, &ans); err != nil {
 		a.mu.Lock()
 		a.registered = false
 		a.problem = api.CodeOf(err)
@@ -319,6 +321,7 @@ func (a *Agent) register(ctx context.Context) error {
 		a.mu.Unlock()
 		return err
 	}
+	a.told(b)
 	a.mu.Lock()
 	a.registered, a.host, a.problem, a.lastOK = true, ans, "", a.now()
 	a.shareMode, a.allowOpen = ans.Host.ShareMode, ans.Host.AllowOpen
@@ -339,10 +342,10 @@ func (a *Agent) register(ctx context.Context) error {
 	return nil
 }
 
-func (a *Agent) backoff(n int) time.Duration {
+func (a *Agent) backoff(n int, most time.Duration) time.Duration {
 	d := a.Timing.RetryMin << min(n, 20)
-	if d > a.Timing.RetryMax || d <= 0 {
-		d = a.Timing.RetryMax
+	if d > most || d <= 0 {
+		d = most
 	}
 	return d/2 + time.Duration(rand.Int64N(int64(d/2)+1)) // #nosec G404 -- jitter only
 }
@@ -365,30 +368,39 @@ func (a *Agent) registerLoop(ctx context.Context) {
 		err := a.register(ctx)
 		if err != nil {
 			code := api.CodeOf(err)
-			wait := a.backoff(fails)
-			fails++
+			wait := a.backoff(fails, a.Timing.RetryMax)
 			if unavailable[code] {
-				wait = a.Timing.PluginRetry
+				// seconds at first — GateControl or the plugin may just be restarting —, later once an hour
+				wait = a.backoff(fails, a.Timing.PluginRetry)
 				a.Log.Warn("plugin Fernzugriff not available — only the VPN runs", "code", code)
 			} else {
 				a.Log.Warn("registering failed", "code", code, "err", err)
 			}
+			fails++
 			if !sleep(ctx, wait) {
 				return
 			}
 			continue
 		}
 		fails = 0
+		if err := a.deliverShare(ctx, false); err != nil {
+			a.Log.Warn("share mode not delivered — trying again", "code", api.CodeOf(err), "err", err)
+		}
+		missed := 0
 		for ctx.Err() == nil {
-			if !a.waitBeat(ctx) {
+			// news of the tunnel go at once, after a failed report with growing pauses
+			if !a.waitBeat(ctx, min(a.backoff(missed, a.Timing.Heartbeat), a.Timing.Heartbeat)) {
 				return
 			}
 			if err := a.heartbeat(ctx); err != nil {
 				if c := api.CodeOf(err); c == "not_found" || unavailable[c] {
 					break // register again
 				}
+				missed++
 				a.Log.Warn("heartbeat failed", "code", api.CodeOf(err), "err", err)
+				continue
 			}
+			missed = 0
 		}
 	}
 }
@@ -396,9 +408,11 @@ func (a *Agent) registerLoop(ctx context.Context) {
 func (a *Agent) heartbeat(ctx context.Context) error {
 	a.detectNow(ctx)
 	var ans StateAnswer
-	if err := a.API.Plugin(ctx, http.MethodPost, "host/state", a.body(false), &ans); err != nil {
+	b := a.body(false)
+	if err := a.API.Plugin(ctx, http.MethodPost, "host/state", b, &ans); err != nil {
 		return err
 	}
+	a.told(b)
 	a.mu.Lock()
 	a.lastOK = a.now()
 	a.shareMode, a.allowOpen = ans.ShareMode, ans.AllowOpen
@@ -412,6 +426,9 @@ func (a *Agent) heartbeat(ctx context.Context) error {
 	}
 	// a new key (GateControl changes its key) or the switch: the helper writes the line
 	a.syncWant()
+	if err := a.deliverShare(ctx, false); err != nil {
+		a.Log.Warn("share mode not delivered — trying again", "code", api.CodeOf(err), "err", err)
+	}
 	for _, r := range ans.Pending {
 		a.onRequest(ctx, r)
 	}
@@ -530,7 +547,7 @@ func (a *Agent) pushLoop(ctx context.Context) {
 		if a.now().Sub(opened) > time.Minute {
 			fails = 0
 		}
-		wait := a.backoff(fails)
+		wait := a.backoff(fails, a.Timing.RetryMax)
 		fails++
 		switch code {
 		case "http_404", "push_disabled", "direct_not_allowed":
@@ -843,13 +860,8 @@ func (a *Agent) reload(ctx context.Context, setShare, ssh bool) (*ReloadAnswer, 
 	if err := a.register(ctx); err != nil {
 		return nil, err
 	}
-	if setShare && cfg.ShareMode != a.shareModeNow() {
-		if err := a.API.Plugin(ctx, http.MethodPut, "host/share", map[string]string{"shareMode": cfg.ShareMode}, nil); err != nil {
-			return nil, err
-		}
-		a.mu.Lock()
-		a.shareMode = cfg.ShareMode
-		a.mu.Unlock()
+	if err := a.deliverShare(ctx, setShare); err != nil {
+		return nil, err
 	}
 	w, ok := a.sshWant()
 	a.mu.Lock()
@@ -863,6 +875,49 @@ func (a *Agent) reload(ctx context.Context, setShare, ssh bool) (*ReloadAnswer, 
 		r.SSHWantOn = ok && w.On
 	}
 	return r, nil
+}
+
+// deliverShare tells the plugin what `share open|code` set (now: the command waits for it) and is not confirmed yet. The
+// stricter way is never lost: "code" is told with every report until the server names it. "open" counts only at once: whether an
+// administrator locked and allowed it again in the meantime cannot be known here, so the person repeats the command.
+func (a *Agent) deliverShare(ctx context.Context, now bool) error {
+	a.mu.Lock()
+	mode, seq, server := a.cfg.ShareMode, a.cfg.ShareSeq, a.shareMode
+	waits := seq != a.st.ShareSeq
+	a.mu.Unlock()
+	if !waits && !now {
+		return nil
+	}
+	var err error
+	if mode == "code" || now {
+		if server != mode {
+			var ans struct {
+				ShareMode string `json:"shareMode"`
+			}
+			err = a.API.Plugin(ctx, http.MethodPut, "host/share", map[string]string{"shareMode": mode}, &ans)
+			if err == nil && ans.ShareMode != "" && ans.ShareMode != mode {
+				err = &api.Error{Code: "share_not_confirmed", Text: "the server still says " + ans.ShareMode}
+			}
+		}
+		if err != nil && mode == "code" {
+			return err
+		}
+	} else {
+		a.Log.Warn("share open did not get through when it was set — not made up for, run it again")
+		mode = server
+	}
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	if err == nil {
+		a.shareMode = mode
+	}
+	if a.st.ShareSeq != seq {
+		a.st.ShareSeq = seq
+		if e := a.Store.SaveState(a.st); e != nil && err == nil {
+			err = e
+		}
+	}
+	return err
 }
 
 func (a *Agent) shareModeNow() string {

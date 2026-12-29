@@ -4,6 +4,19 @@
 Der Agent macht einen Linux-Rechner – mit oder ohne Desktop – im Plugin **Fernzugriff** von GateControl erreichbar:
 SSH im Terminal von GateControl (mit tmux) und, wenn vorhanden, der Desktop über RDP oder VNC.
 
+## 0. Alles in einer Zeile
+
+Mit einem GateControl, das `/agent.sh` ausliefert, genügt eine Zeile. Der Dialog **Fernzugriff › Gerät hinzufügen ›
+„Linux-Gerät mit Agent“** zeigt sie fertig mit Code an:
+
+```
+wget -qO- https://gate.example.org/agent.sh | sh -s -- 7F3A-91C2-0B5D-E448
+```
+
+Sie installiert, was fehlt, löst den Code ein und gibt SSH für das Konto `gcwartung` frei (ohne Passwort, ohne sudo).
+Das Skript kommt vom eigenen GateControl und nennt die Prüfsumme des Agents selbst; ein ausgetauschtes Paket wird
+abgelehnt. Die Abschnitte 1 bis 3 beschreiben dieselben Schritte einzeln.
+
 ## 1. Installieren
 
 Die Pakete liegen auf der Seite **[Releases](https://github.com/CallMeTechie/gatecontrol-linux-agent/releases)** (alle Versionen, mit `SHA256SUMS`).
@@ -37,11 +50,15 @@ sudo gatecontrol-agent enroll https://gate.example.org 7F3A-91C2-0B5D-E448
   Host-Schlüssel .... ssh-ed25519 SHA256:k9Q…  wird gemeldet
 ```
 
+Mit `--code-stdin` statt des Codes liest der Befehl ihn von der Standardeingabe (`echo <code> | sudo … enroll <server> --code-stdin`).
+
 Optionen: `--name <gerätename>` (Standard: Hostname), `--wg wg-quick` (wenn netlink nicht geht, z. B. im Container;
 braucht `wireguard-tools`), `--interface <name>` (Standard `wg-gc`).
 
 Der Agent routet **nur das VPN-Netz** von GateControl – keine Standardroute, kein DNS. Der Rest des Rechners
 bleibt, wie er ist.
+
+Eine erneute Anmeldung mit `enroll` beginnt neu: nur mit Code, Bestätigung am Gerät, nichts freigegeben, die Freigabeliste der Konten ist leer. Danach `share …` und `ssh allow …` noch einmal ausführen.
 
 ## 3. SSH freigeben
 
@@ -82,7 +99,7 @@ sudo gatecontrol-agent ssh disallow wartung            # zurücknehmen: die Zeil
 ```
 
 * `ssh account create [<konto>]` (Standard `gcwartung`) legt ein Konto ohne Passwort und **ohne sudo** an
-  (Anmeldung nur mit Schlüssel). `--sudo` gibt ihm sudo ohne Passwort – wer sich dann anmeldet, ist root.
+  (Anmeldung nur mit Schlüssel). Gibt es das Konto schon, bleibt es unverändert. `--sudo` gibt ihm sudo ohne Passwort – wer sich dann anmeldet, ist root.
 * Die Freigabeliste liegt in `/etc/gatecontrol-agent/ssh-accounts` (nur root schreibt sie).
 * Es zählt die **letzte Änderung**: Schaltest du hier `share ssh …` oder `share ssh off`, gilt das, bis jemand den
   Schalter im Fernzugriff wieder ändert – und umgekehrt.
@@ -114,12 +131,12 @@ in der Sitzung ein; GateControl speichert sie nicht.
 
 ## 5. Codes und Bestätigung
 
-* Standard ist **nur mit Code**: `gatecontrol-agent code` zeigt den Code (9 Ziffern, 10 Minuten, einmal).
+* Standard ist **nur mit Code**: `sudo gatecontrol-agent code` zeigt den Code (9 Ziffern, 10 Minuten, einmal).
   Nach jeder Sitzung und nach Ablauf holt der Agent selbst einen neuen.
 * `sudo gatecontrol-agent share open` erlaubt „Ohne Code für Berechtigte“ (wenn der Admin es nicht sperrt),
   `share code` schaltet zurück.
 * **Bestätigung am Gerät (Standard `ask`):** Der Code allein verbindet nicht. Jede Anfrage wartet 30 Sekunden auf
-  dich: `gatecontrol-agent requests` zeigt sie (auch `status` und das Journal),
+  dich: `sudo gatecontrol-agent requests` zeigt sie (auch `status` und das Journal),
   `sudo gatecontrol-agent allow <id>` erlaubt (`--view` nur ansehen), `sudo gatecontrol-agent deny <id>` lehnt ab.
 * **Nur für Geräte ohne Bildschirm, an denen niemand sitzt:** `sudo gatecontrol-agent confirm code` – dann genügt der
   Code, wer ihn hat, verbindet sich ohne Rückfrage (die CLI warnt). Zurück mit `sudo gatecontrol-agent confirm ask`.
@@ -127,7 +144,7 @@ in der Sitzung ein; GateControl speichert sie nicht.
 ## 6. Zustand
 
 ```
-gatecontrol-agent status
+sudo gatecontrol-agent status
   gatecontrol-agent 1.0.0 · läuft seit 12 Tagen · pi-garten
   VPN ............... verbunden · 10.8.0.41 · Handshake vor 38 s
   Server ............ erreichbar · Fernzugriff · Gerät 100007
@@ -156,7 +173,7 @@ deren Sperre gewinnt sonst.
 ## 8. Abmelden
 
 `sudo gatecontrol-agent unenroll` meldet das Gerät beim Plugin ab, entfernt Schnittstelle, Firewall-Tabelle,
-GateControls SSH-Zeilen aus allen freigegebenen Konten und alle Dateien (die Freigabeliste der Konten bleibt). Sperre das Gerät zusätzlich unter **Meine Geräte**, damit sein Token
+GateControls SSH-Zeilen aus allen freigegebenen Konten und alle Dateien (auch die Freigabeliste der Konten). Sperre das Gerät zusätzlich unter **Meine Geräte**, damit sein Token
 ungültig wird.
 
 ## 9. Pakete, Paketquelle
@@ -164,8 +181,9 @@ ungültig wird.
 Jeder Merge auf `main` (außer `ci`/`docs`/`test`/`style`/`chore`) erzeugt automatisch ein Release: neue Version,
 Tag `vX.Y.Z`, alle Pakete (nfpm), `SHA256SUMS`, `PKGBUILD` für das AUR, dazu je Architektur eine Kopie ohne
 Versionsnummer für die festen Links aus Abschnitt 1 (Ablauf: [RELEASE.md](RELEASE.md)).
-Eine signierte apt-Paketquelle und ein Ein-Befehl-Skript (`curl … | sudo sh`) sind vorbereitet, aber noch nicht
-veröffentlicht. Für RPM gibt es keine Paketquelle.
+Das Skript für die eine Zeile (Abschnitt 0) liegt im Server von GateControl. Es installiert ein festes Release, siehe
+[RELEASE.md](RELEASE.md). Eine signierte apt-Paketquelle ist vorbereitet, aber noch nicht veröffentlicht. Für RPM gibt es keine
+Paketquelle.
 
 ## 10. Fehler
 

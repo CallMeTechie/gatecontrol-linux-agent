@@ -91,16 +91,18 @@ type DesktopShare struct {
 
 // Agent is agent.json.
 type Agent struct {
-	Server    string       `json:"server"`
-	Name      string       `json:"name"`
-	WGMode    string       `json:"wgMode"`
-	Interface string       `json:"interface"`
-	Subnet    string       `json:"subnet,omitempty"`
-	Hub       string       `json:"hub,omitempty"`
-	ShareMode string       `json:"shareMode"` // code | open
-	Confirm   string       `json:"confirm"`
-	SSH       SSHShare     `json:"ssh"`
-	Desktop   DesktopShare `json:"desktop"`
+	Server    string `json:"server"`
+	Name      string `json:"name"`
+	WGMode    string `json:"wgMode"`
+	Interface string `json:"interface"`
+	Subnet    string `json:"subnet,omitempty"`
+	Hub       string `json:"hub,omitempty"`
+	ShareMode string `json:"shareMode"` // code | open
+	// ShareSeq marks a change by the CLI (unix nanoseconds): the service tells the plugin until State.ShareSeq is the same.
+	ShareSeq int64        `json:"shareSeq,omitempty"`
+	Confirm  string       `json:"confirm"`
+	SSH      SSHShare     `json:"ssh"`
+	Desktop  DesktopShare `json:"desktop"`
 }
 
 // Defaults fills empty fields.
@@ -214,6 +216,8 @@ type State struct {
 	// SSHRemote is the last switch of the plugin seen, SSHSource who switched last.
 	SSHRemote *SSHWish `json:"sshRemote,omitempty"`
 	SSHSource string   `json:"sshSource,omitempty"`
+	// ShareSeq is the change of agent.json (Agent.ShareSeq) the plugin has confirmed.
+	ShareSeq int64 `json:"shareSeq,omitempty"`
 }
 
 // ErrNotEnrolled: no token on disk.
@@ -338,7 +342,7 @@ func (s Store) SaveState(st *State) error { return writeJSON(s.P.StateFile(), st
 // accounts stays: it is the decision of the machine's administrator).
 func (s Store) RemoveAll() error {
 	var errs []error
-	for _, f := range []string{s.P.TokenFile(), s.P.WGFile(), s.P.StateFile(), s.P.AgentFile(), s.P.SSHWant(), s.P.SSHApply(), s.P.SSHStatus()} {
+	for _, f := range []string{s.P.TokenFile(), s.P.WGFile(), s.P.StateFile(), s.P.AgentFile(), s.P.SSHAccounts(), s.P.SSHWant(), s.P.SSHApply(), s.P.SSHStatus()} {
 		if err := os.Remove(f); err != nil && !errors.Is(err, os.ErrNotExist) {
 			errs = append(errs, err)
 		}

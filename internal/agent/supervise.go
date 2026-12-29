@@ -36,7 +36,10 @@ type netState struct {
 	appliedAt time.Time
 	fwOK      bool
 	fails     int
-	problem   string // as last told
+	problem   string // as last logged
+	told      string // what the plugin heard last (reported: whether it heard anything)
+	reported  bool
+	looked    bool
 
 	lastHandshake int64 // setting the peer up anew forgets it in the kernel
 }
@@ -116,19 +119,53 @@ func (a *Agent) supervise(ctx context.Context) {
 	} else {
 		a.net.fails++
 	}
-	if p == a.net.problem {
-		return
+	a.noteLocked(p)
+}
+
+// noteLocked: the state of the tunnel as it is now — into the log when it changed, to the plugin when that knows another one.
+func (a *Agent) noteLocked(p string) {
+	if p != a.net.problem || !a.net.looked {
+		a.net.problem, a.net.looked = p, true
+		if p == "" {
+			a.Log.Info("VPN connected", "interface", a.cfg.Interface)
+		} else {
+			a.Log.Warn("VPN not connected", "problem", p)
+		}
 	}
-	a.net.problem = p
-	if p == "" {
-		a.Log.Info("VPN connected", "interface", iface)
-	} else {
-		a.Log.Warn("VPN not connected", "problem", p)
+	a.tellLocked(p)
+}
+
+// watchLoop compares what is with what the plugin was told last. The repair (superviseLoop) looks too seldom for that: the
+// handshake comes a moment after it, and a report may fail.
+func (a *Agent) watchLoop(ctx context.Context) {
+	for sleep(ctx, a.Timing.Look) {
+		p := a.vpnProblem()
+		a.mu.Lock()
+		if a.net.looked {
+			a.noteLocked(p)
+		}
+		a.mu.Unlock()
+	}
+}
+
+// tellLocked asks for a heartbeat now when the plugin knows something else than p.
+func (a *Agent) tellLocked(p string) {
+	if !a.net.reported || a.net.told == p {
+		return
 	}
 	select {
 	case a.beat <- struct{}{}:
 	default:
 	}
+}
+
+// told notes what a report that arrived said about the tunnel — it may have changed while the report was on its way.
+func (a *Agent) told(r Register) {
+	p := a.vpnProblem()
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	a.net.told, a.net.reported = r.VPN.Problem, true
+	a.tellLocked(p)
 }
 
 // superviseLoop: every Check while all is well, else after 1, 2, 4 … seconds, at most every Check.
@@ -147,10 +184,14 @@ func (a *Agent) superviseLoop(ctx context.Context) {
 	}
 }
 
-// waitBeat: until the next heartbeat is due or the tunnel changed → false when ctx ended.
-func (a *Agent) waitBeat(ctx context.Context) bool {
+// waitBeat: until the next heartbeat is due or the plugin has to hear of the tunnel (then after a pause of at least quiet) →
+// false when ctx ended.
+func (a *Agent) waitBeat(ctx context.Context, quiet time.Duration) bool {
 	t := time.NewTimer(a.Timing.Heartbeat)
 	defer t.Stop()
+	if !sleep(ctx, quiet) {
+		return false
+	}
 	select {
 	case <-ctx.Done():
 		return false

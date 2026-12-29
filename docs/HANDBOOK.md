@@ -4,6 +4,19 @@
 The agent makes a Linux computer – with or without a desktop – reachable in GateControl's plugin **Remote access**:
 SSH in GateControl's terminal (with tmux) and, when there is one, the desktop over RDP or VNC.
 
+## 0. All in one line
+
+With a GateControl that serves `/agent.sh` one line is enough. The dialog **Remote access › Add device › “Linux device with
+agent”** shows it with the code:
+
+```
+wget -qO- https://gate.example.org/agent.sh | sh -s -- 7F3A-91C2-0B5D-E448
+```
+
+It installs what is missing, redeems the code and shares SSH for the account `gcwartung` (no password, no sudo). The script
+comes from your own GateControl and names the checksum of the agent itself; an exchanged package is refused. The
+sections below describe the same steps one by one.
+
 ## 1. Install
 
 The packages are on the **[Releases](https://github.com/CallMeTechie/gatecontrol-linux-agent/releases)** page (every version, with `SHA256SUMS`).
@@ -32,6 +45,8 @@ root helper `gatecontrol-agent-ssh.path` (writes the SSH line, see section 3).
 Options: `--name <device name>` (default: host name), `--wg wg-quick` (when netlink is not possible, e.g. in a
 container; needs `wireguard-tools`), `--interface <name>` (default `wg-gc`). The agent routes **only GateControl's
 VPN network** – no default route, no DNS.
+
+Running `enroll` again starts anew: code only, confirmation at the device, nothing shared, no account released. Then run `share …` and `ssh allow …` once more.
 
 ## 3. Share SSH
 
@@ -79,19 +94,19 @@ credentials in the session; GateControl stores none.
 
 ## 5. Codes and confirmation
 
-* Default **code only**: `gatecontrol-agent code` shows the code (9 digits, 10 minutes, once). After each session
+* Default **code only**: `sudo gatecontrol-agent code` shows the code (9 digits, 10 minutes, once). After each session
   and when it runs out, the agent fetches a new one.
 * `sudo gatecontrol-agent share open` allows “No code for permitted people” (unless an administrator locked it);
   `share code` switches back.
 * **Confirmation at the device (default `ask`):** the code alone does not connect. Each request waits 30 seconds:
-  `gatecontrol-agent requests` shows it (so do `status` and the journal), `sudo gatecontrol-agent allow <id>` allows
+  `sudo gatecontrol-agent requests` shows it (so do `status` and the journal), `sudo gatecontrol-agent allow <id>` allows
   (`--view` view only), `sudo gatecontrol-agent deny <id>` declines.
 * **Only for devices without a screen and nobody at them:** `sudo gatecontrol-agent confirm code` – the code is then
   enough, whoever has it connects without being asked (the CLI warns). Back with `sudo gatecontrol-agent confirm ask`.
 
 ## 6. State
 
-`gatecontrol-agent status` (`--json` for scripts); the log is in the journal (`journalctl -u gatecontrol-agent`),
+`sudo gatecontrol-agent status` (`--json` for scripts); the log is in the journal (`journalctl -u gatecontrol-agent`),
 never with tokens, keys or codes.
 
 ## 7. Firewall
@@ -104,7 +119,7 @@ session for exactly one address (≤ 8 h), everything else on those ports from t
 ## 8. Sign off
 
 `sudo gatecontrol-agent unenroll` signs off at the plugin and removes interface, firewall table, GateControl's SSH
-lines from every released account and all files (the list of released accounts stays). Also lock the device under **My devices** so its token becomes invalid.
+lines from every released account and all files (the list of released accounts too). Also lock the device under **My devices** so its token becomes invalid.
 
 ## 9. Errors
 

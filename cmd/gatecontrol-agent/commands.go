@@ -1,6 +1,7 @@
 package main
 
 import (
+	"bufio"
 	"context"
 	"encoding/json"
 	"errors"
@@ -188,9 +189,14 @@ func (a *app) enroll(ctx context.Context, args []string) error {
 	name := fs.String("name", "", "device name")
 	mode := fs.String("wg", config.WGNetlink, "netlink | wg-quick")
 	iface := fs.String("interface", "wg-gc", "WireGuard interface")
+	codeStdin := fs.Bool("code-stdin", false, "read the code from standard input")
 	pos, err := parseInterspersed(fs, args)
 	if err != nil {
 		return fail(exitUsage, "")
+	}
+	if *codeStdin && len(pos) == 1 {
+		line, _ := bufio.NewReader(io.LimitReader(a.in, 256)).ReadString('\n')
+		pos = append(pos, strings.TrimSpace(line))
 	}
 	if len(pos) != 2 {
 		return fail(exitUsage, a.t("Aufruf: sudo gatecontrol-agent enroll <server> <code>", "Usage: sudo gatecontrol-agent enroll <server> <code>"))
@@ -257,10 +263,16 @@ func (a *app) enroll(ctx context.Context, args []string) error {
 	}
 	old, _ := a.store.LoadAgent()
 	cfg := &config.Agent{Server: server, Name: host, WGMode: *mode, Interface: *iface, Subnet: w.AllowedIPs, Hub: hub}
-	if old != nil && old.Server == server {
-		cfg.SSH, cfg.Desktop, cfg.ShareMode, cfg.Confirm = old.SSH, old.Desktop, old.ShareMode, old.Confirm
-	}
+	// a new enrollment is a new device, perhaps of another person: no share, no „without a code“ and no „the code is enough“ of
+	// the earlier one lives on, and GateControl's key of then goes
 	cfg.Defaults()
+	if old != nil {
+		sshhelper.RemoveEverywhere(a.store.P, old.SSH.User)
+	}
+	// nor the accounts released for the switch in Fernzugriff
+	if err := os.Remove(a.store.P.SSHAccounts()); err != nil && !errors.Is(err, os.ErrNotExist) {
+		return err
+	}
 	if err := a.store.SaveToken(res.Token); err != nil {
 		return err
 	}
@@ -484,8 +496,8 @@ func (a *app) code(ctx context.Context) error {
 		fmt.Sprintf("Give this code to the person helping you. It is valid for %d more minutes and only once.", left)))
 	var s agent.Status
 	if a.call(ctx, "status", nil, &s) == nil && s.Confirm != config.ConfirmCode {
-		fmt.Fprintln(a.out, a.t("Danach am Gerät bestätigen: sudo gatecontrol-agent allow <id> (gatecontrol-agent requests zeigt die Anfrage).",
-			"Then confirm at the device: sudo gatecontrol-agent allow <id> (gatecontrol-agent requests shows the request)."))
+		fmt.Fprintln(a.out, a.t("Danach am Gerät bestätigen: sudo gatecontrol-agent allow <id> (sudo gatecontrol-agent requests zeigt die Anfrage).",
+			"Then confirm at the device: sudo gatecontrol-agent allow <id> (sudo gatecontrol-agent requests shows the request)."))
 	}
 	return nil
 }
@@ -596,9 +608,9 @@ func (a *app) share(ctx context.Context, args []string) error {
 		}
 		cfg.Desktop = config.DesktopShare{Enabled: true, Kind: *kind, Port: *port}
 	case "open":
-		cfg.ShareMode = "open"
+		cfg.ShareMode, cfg.ShareSeq = "open", time.Now().UnixNano()
 	case "code":
-		cfg.ShareMode = "code"
+		cfg.ShareMode, cfg.ShareSeq = "code", time.Now().UnixNano()
 	default:
 		return fail(exitUsage, "gatecontrol-agent share ssh|desktop|open|code …")
 	}
@@ -607,7 +619,10 @@ func (a *app) share(ctx context.Context, args []string) error {
 	}
 	a.chgrpService(a.store.P.AgentFile())
 	var r agent.ReloadAnswer
-	if err := a.call(ctx, "reload", map[string]bool{"setShare": what == "open" || what == "code", "ssh": what == "ssh"}, &r); err != nil {
+	if err := a.callStarting(ctx, "reload", map[string]bool{"setShare": what == "open" || what == "code", "ssh": what == "ssh"}, &r); err != nil {
+		if what == "open" {
+			fmt.Fprintln(a.errw, a.t("„Ohne Code“ ist nicht angekommen und wird nicht nachgeholt. Führe den Befehl noch einmal aus.", "“No code” did not get through and is not made up for. Run the command again."))
+		}
 		return err
 	}
 	switch what {
@@ -737,7 +752,7 @@ func (a *app) confirm(ctx context.Context, args []string) error {
 			"ACHTUNG: Ab jetzt genügt der Code. Wer ihn hat, verbindet sich ohne Rückfrage am Gerät. Nur für Geräte ohne Bildschirm, an denen niemand sitzt. Zurück: sudo gatecontrol-agent confirm ask",
 			"WARNING: From now on the code is enough. Whoever has it connects without being asked at the device. Only for devices without a screen and nobody at them. Back: sudo gatecontrol-agent confirm ask"))
 	} else {
-		fmt.Fprintln(a.out, a.t("Jede Anfrage wird am Gerät bestätigt (gatecontrol-agent requests, allow, deny).", "Every request is confirmed at the device (gatecontrol-agent requests, allow, deny)."))
+		fmt.Fprintln(a.out, a.t("Jede Anfrage wird am Gerät bestätigt (sudo gatecontrol-agent requests, allow, deny).", "Every request is confirmed at the device (sudo gatecontrol-agent requests, allow, deny)."))
 	}
 	return nil
 }
@@ -950,8 +965,17 @@ func (a *app) accountCreate(ctx context.Context, args []string) error {
 		return err
 	}
 	if _, err := user.Lookup(name); err == nil {
-		return fail(exitUsage, a.t("Das Konto "+name+" gibt es schon – freigeben mit: sudo gatecontrol-agent ssh allow "+name,
-			"The account "+name+" exists already — release it with: sudo gatecontrol-agent ssh allow "+name))
+		// an account that is there stays as it is: never more rights through the back door, never root under another name
+		if _, err := sshkeys.Lookup(name); err != nil {
+			return fail(exitUsage, err.Error())
+		}
+		if *sudo {
+			return fail(exitUsage, a.t("Das Konto "+name+" gibt es schon – sudo bekommt es hier nicht nachträglich.",
+				"The account "+name+" exists already — it does not get sudo afterwards here."))
+		}
+		fmt.Fprintln(a.out, a.t("Das Konto "+name+" gibt es schon, es bleibt unverändert.", "The account "+name+" exists already and stays as it is."))
+		fmt.Fprintln(a.out, a.t("Weiter: sudo gatecontrol-agent ssh allow "+name, "Next: sudo gatecontrol-agent ssh allow "+name))
+		return nil
 	}
 	if err := a.sys.CreateAccount(ctx, name, *sudo); err != nil {
 		return fail(exitUsage, err.Error())
