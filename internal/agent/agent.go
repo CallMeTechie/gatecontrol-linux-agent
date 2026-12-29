@@ -289,7 +289,8 @@ func (a *Agent) detectNow(ctx context.Context) {
 	a.mu.Unlock()
 }
 
-// body of host/register (withName) or host/state. shareMode only goes with a change of the CLI (share open|code):
+// body of host/register (withName) or host/state. shareMode only goes with a change of the CLI (share open|code) the
+// plugin has not got yet — also one made while the service or the plugin did not answer, or kept by a new enrollment:
 // a switch in the portal stays when the service restarts.
 func (a *Agent) body(withName bool) Register {
 	a.mu.Lock()
@@ -297,6 +298,9 @@ func (a *Agent) body(withName bool) Register {
 	r := Register{Platform: "linux", AppVersion: version.Version, OS: a.Sys.OSOf(), SSH: a.reports, Desktop: a.desk}
 	if withName {
 		r.Name = a.cfg.Name
+		if a.st.ShareSent != "" && a.st.ShareSent != a.cfg.ShareMode {
+			r.ShareMode = a.cfg.ShareMode
+		}
 	} else {
 		r.Online = true
 	}
@@ -307,7 +311,8 @@ func (a *Agent) body(withName bool) Register {
 func (a *Agent) register(ctx context.Context) error {
 	a.detectNow(ctx)
 	var ans HostAnswer
-	if err := a.API.Plugin(ctx, http.MethodPost, "host/register", a.body(true), &ans); err != nil {
+	b := a.body(true)
+	if err := a.API.Plugin(ctx, http.MethodPost, "host/register", b, &ans); err != nil {
 		a.mu.Lock()
 		a.registered = false
 		a.problem = api.CodeOf(err)
@@ -320,6 +325,10 @@ func (a *Agent) register(ctx context.Context) error {
 	a.mu.Lock()
 	a.registered, a.host, a.problem, a.lastOK = true, ans, "", a.now()
 	a.shareMode, a.allowOpen = ans.Host.ShareMode, ans.Host.AllowOpen
+	if b.ShareMode != "" {
+		a.st.ShareSent = b.ShareMode
+		_ = a.Store.SaveState(a.st)
+	}
 	a.noteSSHLocked(ans.Host.SSH)
 	if a.st.DeviceID != ans.Host.DeviceID {
 		a.st.DeviceID = ans.Host.DeviceID
@@ -841,7 +850,8 @@ func (a *Agent) reload(ctx context.Context, setShare, ssh bool) (*ReloadAnswer, 
 			return nil, err
 		}
 		a.mu.Lock()
-		a.shareMode = cfg.ShareMode
+		a.shareMode, a.st.ShareSent = cfg.ShareMode, cfg.ShareMode
+		_ = a.Store.SaveState(a.st)
 		a.mu.Unlock()
 	}
 	w, ok := a.sshWant()

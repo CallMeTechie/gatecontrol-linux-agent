@@ -214,6 +214,8 @@ type State struct {
 	// SSHRemote is the last switch of the plugin seen, SSHSource who switched last.
 	SSHRemote *SSHWish `json:"sshRemote,omitempty"`
 	SSHSource string   `json:"sshSource,omitempty"`
+	// ShareSent is the share mode of agent.json the plugin has got ("": from before 1.2, nothing to catch up on).
+	ShareSent string `json:"shareSent,omitempty"`
 }
 
 // ErrNotEnrolled: no token on disk.

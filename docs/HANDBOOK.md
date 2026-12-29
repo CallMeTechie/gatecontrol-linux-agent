@@ -4,6 +4,19 @@
 The agent makes a Linux computer – with or without a desktop – reachable in GateControl's plugin **Remote access**:
 SSH in GateControl's terminal (with tmux) and, when there is one, the desktop over RDP or VNC.
 
+## 0. All in one line
+
+With a GateControl that serves `/agent.sh` one line is enough. The dialog **Remote access › Add device › “Linux device with
+agent”** shows it with the code:
+
+```
+wget -qO- https://gate.example.org/agent.sh | sh -s -- 7F3A-91C2-0B5D-E448
+```
+
+It installs what is missing, redeems the code and shares SSH for the account `gcwartung` (no password, no sudo). The script
+comes from your own GateControl and names the checksum of the agent itself; an exchanged package is refused. The
+sections below describe the same steps one by one.
+
 ## 1. Install
 
 The packages are on the **[Releases](https://github.com/CallMeTechie/gatecontrol-linux-agent/releases)** page (every version, with `SHA256SUMS`).

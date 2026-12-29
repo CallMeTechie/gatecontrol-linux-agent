@@ -147,3 +147,51 @@ func TestRenderStatusApplied(t *testing.T) {
 		t.Fatal(o.String())
 	}
 }
+
+// The code comes from standard input: the server gets it, the arguments do not have it.
+func TestEnrollCodeStdin(t *testing.T) {
+	a, _, e := testApp(t, "en", 0)
+	a.in = strings.NewReader("7f3a 91c2\n")
+	if code := a.exitCode(a.main(context.Background(), []string{"enroll", "https://g.example", "--code-stdin"})); code != exitUsage || !strings.Contains(e.String(), "The code looks like") {
+		t.Fatalf("exit %d %s", code, e.String())
+	}
+	for _, args := range [][]string{{"enroll", "https://g.example"}, {"enroll", "https://g.example", "7F3A-91C2-0B5D-E448", "--code-stdin", "x"}} {
+		if code := a.exitCode(a.main(context.Background(), args)); code != exitUsage {
+			t.Errorf("%v: exit %d", args, code)
+		}
+	}
+	a, _, e = testApp(t, "en", 0)
+	a.in = strings.NewReader("7F3A-91C2-0B5D-E448\n")
+	// a complete code goes on to the server (nobody there)
+	if code := a.exitCode(a.main(context.Background(), []string{"enroll", "https://127.0.0.1:1", "--code-stdin"})); code != exitNetwork {
+		t.Fatalf("exit %d %s", code, e.String())
+	}
+	if !strings.Contains(a.usage(), "--code-stdin") {
+		t.Fatal("agent.sh of GateControl looks for --code-stdin in the help")
+	}
+}
+
+func TestAccountCreateExisting(t *testing.T) {
+	a, o, e := testApp(t, "de", 0)
+	fs := &fakeSys{}
+	a.sys = fs
+	ctx := context.Background()
+	// "daemon" exists on every Linux: untouched, no sudo afterwards
+	if code := a.exitCode(a.main(ctx, []string{"ssh", "account", "create", "daemon"})); code != exitOK || !strings.Contains(o.String(), "bleibt unverändert") {
+		t.Fatalf("exit %d %s%s", code, o.String(), e.String())
+	}
+	if code := a.exitCode(a.main(ctx, []string{"ssh", "account", "create", "daemon", "--sudo"})); code != exitUsage || len(fs.created) != 0 {
+		t.Fatalf("exit %d %v", code, fs.created)
+	}
+}
+
+func TestShareWaitsForTheService(t *testing.T) {
+	a, _, _ := testApp(t, "en", 0)
+	w, r := serviceWait, serviceRetry
+	defer func() { serviceWait, serviceRetry = w, r }()
+	serviceWait, serviceRetry = 60*time.Millisecond, 10*time.Millisecond
+	t0 := time.Now()
+	if code := a.exitCode(a.callStarting(context.Background(), "reload", nil, nil)); code != exitDaemon || time.Since(t0) < 50*time.Millisecond {
+		t.Fatalf("exit %d after %s", code, time.Since(t0))
+	}
+}

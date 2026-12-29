@@ -20,6 +20,7 @@ import (
 	"os/signal"
 	"strings"
 	"syscall"
+	"time"
 
 	"github.com/CallMeTechie/gatecontrol-linux-agent/internal/api"
 	"github.com/CallMeTechie/gatecontrol-linux-agent/internal/config"
@@ -48,6 +49,7 @@ func fail(code int, msg string) error { return &exitError{code, msg} }
 
 // app holds what the commands share (tests replace it).
 type app struct {
+	in        io.Reader
 	out, errw io.Writer
 	store     config.Store
 	lang      string
@@ -56,7 +58,7 @@ type app struct {
 }
 
 func main() {
-	a := &app{out: os.Stdout, errw: os.Stderr, store: config.Store{P: config.DefaultPaths()}, lang: langOf(os.Getenv), uid: os.Getuid(), sys: hostSystem{}}
+	a := &app{in: os.Stdin, out: os.Stdout, errw: os.Stderr, store: config.Store{P: config.DefaultPaths()}, lang: langOf(os.Getenv), uid: os.Getuid(), sys: hostSystem{}}
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	err := a.main(ctx, os.Args[1:])
 	stop()
@@ -102,6 +104,7 @@ func (a *app) usage() string {
 	return a.t(`gatecontrol-agent – GateControl-Fernzugriff für Linux
 
   sudo gatecontrol-agent enroll <server> <code> [--name NAME] [--wg netlink|wg-quick]
+  sudo gatecontrol-agent enroll <server> --code-stdin (Code von der Standardeingabe, nicht in der Prozessliste)
   sudo gatecontrol-agent share ssh --as KONTO [--tmux] [--install-tmux] | share ssh off
   sudo gatecontrol-agent ssh allow|disallow KONTO     (Konten für den Schalter im Fernzugriff, nie root)
   sudo gatecontrol-agent ssh account create [KONTO] [--sudo] | ssh accounts
@@ -115,6 +118,7 @@ func (a *app) usage() string {
 		`gatecontrol-agent – GateControl remote access for Linux
 
   sudo gatecontrol-agent enroll <server> <code> [--name NAME] [--wg netlink|wg-quick]
+  sudo gatecontrol-agent enroll <server> --code-stdin (code from standard input, not in the process list)
   sudo gatecontrol-agent share ssh --as ACCOUNT [--tmux] [--install-tmux] | share ssh off
   sudo gatecontrol-agent ssh allow|disallow ACCOUNT   (accounts for the switch in Fernzugriff, never root)
   sudo gatecontrol-agent ssh account create [ACCOUNT] [--sudo] | ssh accounts
@@ -187,6 +191,26 @@ func (a *app) call(ctx context.Context, op string, args, out any) error {
 		return a.explain(err)
 	}
 	return nil
+}
+
+// serviceWait: how long a command waits for the service that was just started (enroll, then share).
+var serviceWait, serviceRetry = 15 * time.Second, 300 * time.Millisecond
+
+// callStarting is call for the commands that follow the enrollment directly: the service may still be starting.
+func (a *app) callStarting(ctx context.Context, op string, args, out any) error {
+	end := time.Now().Add(serviceWait)
+	for {
+		err := a.call(ctx, op, args, out)
+		var e *exitError
+		if err == nil || !errors.As(err, &e) || e.code != exitDaemon || time.Now().After(end) {
+			return err
+		}
+		select {
+		case <-ctx.Done():
+			return err
+		case <-time.After(serviceRetry):
+		}
+	}
 }
 
 // explain turns a code of the server or the service into a sentence.

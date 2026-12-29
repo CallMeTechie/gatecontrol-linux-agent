@@ -1,6 +1,7 @@
 package main
 
 import (
+	"bufio"
 	"context"
 	"encoding/json"
 	"errors"
@@ -188,9 +189,14 @@ func (a *app) enroll(ctx context.Context, args []string) error {
 	name := fs.String("name", "", "device name")
 	mode := fs.String("wg", config.WGNetlink, "netlink | wg-quick")
 	iface := fs.String("interface", "wg-gc", "WireGuard interface")
+	codeStdin := fs.Bool("code-stdin", false, "read the code from standard input")
 	pos, err := parseInterspersed(fs, args)
 	if err != nil {
 		return fail(exitUsage, "")
+	}
+	if *codeStdin && len(pos) == 1 {
+		line, _ := bufio.NewReader(io.LimitReader(a.in, 256)).ReadString('\n')
+		pos = append(pos, strings.TrimSpace(line))
 	}
 	if len(pos) != 2 {
 		return fail(exitUsage, a.t("Aufruf: sudo gatecontrol-agent enroll <server> <code>", "Usage: sudo gatecontrol-agent enroll <server> <code>"))
@@ -267,7 +273,7 @@ func (a *app) enroll(ctx context.Context, args []string) error {
 	if err := a.store.SaveWG(w); err != nil {
 		return err
 	}
-	if err := a.store.SaveState(&config.State{PeerID: res.PeerID, PeerName: res.PeerName}); err != nil {
+	if err := a.store.SaveState(&config.State{PeerID: res.PeerID, PeerName: res.PeerName, ShareSent: "code"}); err != nil {
 		return err
 	}
 	if err := a.store.SaveAgent(cfg); err != nil {
@@ -587,7 +593,7 @@ func (a *app) share(ctx context.Context, args []string) error {
 	}
 	a.chgrpService(a.store.P.AgentFile())
 	var r agent.ReloadAnswer
-	if err := a.call(ctx, "reload", map[string]bool{"setShare": what == "open" || what == "code", "ssh": what == "ssh"}, &r); err != nil {
+	if err := a.callStarting(ctx, "reload", map[string]bool{"setShare": what == "open" || what == "code", "ssh": what == "ssh"}, &r); err != nil {
 		return err
 	}
 	switch what {
@@ -930,8 +936,17 @@ func (a *app) accountCreate(ctx context.Context, args []string) error {
 		return err
 	}
 	if _, err := user.Lookup(name); err == nil {
-		return fail(exitUsage, a.t("Das Konto "+name+" gibt es schon – freigeben mit: sudo gatecontrol-agent ssh allow "+name,
-			"The account "+name+" exists already — release it with: sudo gatecontrol-agent ssh allow "+name))
+		// an account that is there stays as it is: never more rights through the back door, never root under another name
+		if _, err := sshkeys.Lookup(name); err != nil {
+			return fail(exitUsage, err.Error())
+		}
+		if *sudo {
+			return fail(exitUsage, a.t("Das Konto "+name+" gibt es schon – sudo bekommt es hier nicht nachträglich.",
+				"The account "+name+" exists already — it does not get sudo afterwards here."))
+		}
+		fmt.Fprintln(a.out, a.t("Das Konto "+name+" gibt es schon, es bleibt unverändert.", "The account "+name+" exists already and stays as it is."))
+		fmt.Fprintln(a.out, a.t("Weiter: sudo gatecontrol-agent ssh allow "+name, "Next: sudo gatecontrol-agent ssh allow "+name))
+		return nil
 	}
 	if err := a.sys.CreateAccount(ctx, name, *sudo); err != nil {
 		return fail(exitUsage, err.Error())

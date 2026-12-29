@@ -57,6 +57,12 @@ https://github.com/CallMeTechie/gatecontrol-linux-agent/releases/latest/download
 
 Diese Namen sind eine Zusage (README, Handbuch, Plugin Fernzugriff verweisen darauf) – nicht umbenennen.
 
+## Danach: das Skript für die eine Zeile · afterwards: the one-line script
+
+GateControl liefert unter `/agent.sh` ein Skript aus, das **ein festes Release** mit fester Prüfsumme installiert. Neue Rechner
+bekommen ein neues Release erst, wenn es im Repository `gatecontrol` angehoben ist: `node scripts/bump-linux-agent.js X.Y.Z`,
+Pull Request mit `fix:`. · GateControl's `/agent.sh` installs one pinned release; raise the pin in `gatecontrol` after a release.
+
 ## Voraussetzung · Requirement
 
 Der Release-Job pusht den Bump-Commit mit `GITHUB_TOKEN` direkt auf `main` (`permissions: contents: write`).

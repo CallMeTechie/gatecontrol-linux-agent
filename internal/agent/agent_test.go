@@ -276,3 +276,30 @@ func TestDefaultAsksAtTheDevice(t *testing.T) {
 		t.Fatalf("%+v", r)
 	}
 }
+
+// "share open" that did not get through (or kept by a new enrollment) reaches the plugin with the next registration —
+// once: a lock or a switch in GateControl afterwards stays.
+func TestShareModeCatchesUp(t *testing.T) {
+	a, f, _ := setup(t, config.ConfirmCode)
+	ctx := context.Background()
+	modes := func() (out []any) {
+		for _, c := range f.find("POST", "host/register") {
+			out = append(out, c.body["shareMode"])
+		}
+		return out
+	}
+	a.cfg.ShareMode = "open"
+	_ = a.register(ctx) // set up before 1.2: nothing is known, nothing is sent
+	a.st.ShareSent = "code"
+	f.errs["POST host/register"] = &api.Error{Status: 503, Code: "not_running"}
+	_ = a.register(ctx)
+	delete(f.errs, "POST host/register")
+	_ = a.register(ctx)
+	_ = a.register(ctx)
+	if got := modes(); len(got) != 4 || got[0] != nil || got[1] != "open" || got[2] != "open" || got[3] != nil {
+		t.Fatalf("%v", got)
+	}
+	if st, err := a.Store.LoadState(); err != nil || st.ShareSent != "open" {
+		t.Fatalf("%+v %v", st, err)
+	}
+}

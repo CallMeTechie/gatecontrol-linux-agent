@@ -4,6 +4,17 @@ Releases entstehen automatisch beim Merge auf `main` (`.github/workflows/release
 `[Unreleased]` wird dabei zur Version. · Releases are made automatically on a merge to `main`; the
 `[Unreleased]` section then becomes the version.
 
+## [Unreleased]
+
+* `enroll <server> --code-stdin` liest den Code von der Standardeingabe. So steht er nicht in der Prozessliste.
+* `ssh account create` bricht nicht mehr ab, wenn es das Konto schon gibt. Es bleibt unverändert, `--sudo` gibt es dafür nicht.
+* `share …` direkt nach `enroll` wartet, bis der Dienst gestartet ist, statt mit „antwortet nicht“ zu enden.
+* „Ohne Code für Berechtigte“ (`share open`) geht nicht mehr verloren, wenn der Dienst oder das Plugin gerade nicht
+  antwortet: Der Agent holt die Meldung einmal nach. Eine spätere Sperre in GateControl bleibt bestehen.
+* Handbuch: Einrichten mit einer Zeile (`wget … /agent.sh | sh -s -- <code>`), ausgeliefert vom eigenen GateControl.
+* · `enroll --code-stdin`, `ssh account create` accepts an existing account, `share` waits for the starting service and
+  a missed `share open` is caught up on once.
+
 ## [1.1.0] — 2026-12-16
 
 * **GateControl-Schlüssel im Fernzugriff:** Ein kleiner Root-Helfer (`gatecontrol-agent-ssh.path` →
