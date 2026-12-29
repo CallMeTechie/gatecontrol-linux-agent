@@ -4,7 +4,7 @@ Releases entstehen automatisch beim Merge auf `main` (`.github/workflows/release
 `[Unreleased]` wird dabei zur Version. · Releases are made automatically on a merge to `main`; the
 `[Unreleased]` section then becomes the version.
 
-## [Unreleased]
+## [1.2.0] — 2026-12-29
 
 * `enroll <server> --code-stdin` liest den Code von der Standardeingabe. So steht er nicht in der Prozessliste.
 * `ssh account create` bricht nicht mehr ab, wenn es das Konto schon gibt. Es bleibt unverändert, `--sudo` gibt es dafür nicht.
