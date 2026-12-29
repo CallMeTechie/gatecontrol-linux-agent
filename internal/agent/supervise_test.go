@@ -1,0 +1,205 @@
+package agent
+
+import (
+	"context"
+	"errors"
+	"net"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+
+	"github.com/CallMeTechie/gatecontrol-linux-agent/internal/config"
+	"github.com/CallMeTechie/gatecontrol-linux-agent/internal/fw"
+	"github.com/CallMeTechie/gatecontrol-linux-agent/internal/wg"
+)
+
+// kernel is a tunnel that behaves like the real one: DNS or the module may be missing, the interface may go, the server
+// may be silent.
+type kernel struct {
+	mu      sync.Mutex
+	err     error
+	silent  bool
+	there   bool
+	hand    int64
+	applied int
+	now     func() time.Time
+}
+
+var errDNS = errors.Join(errors.New("wg: endpoint"), &net.DNSError{Err: "no such host", Name: "vpn.example.org", IsNotFound: true})
+
+func (k *kernel) Apply(string, *config.WG) error {
+	k.mu.Lock()
+	defer k.mu.Unlock()
+	k.applied++
+	if k.err != nil {
+		return k.err
+	}
+	k.there, k.hand = true, 0
+	if !k.silent {
+		k.hand = k.now().Unix()
+	}
+	return nil
+}
+func (k *kernel) Read(string) wg.Status {
+	k.mu.Lock()
+	defer k.mu.Unlock()
+	if !k.there {
+		return wg.Status{}
+	}
+	return wg.Status{Up: true, Address: "10.8.0.41", LastHandshake: k.hand}
+}
+func (k *kernel) Remove(string) error { return nil }
+func (k *kernel) set(f func())        { k.mu.Lock(); defer k.mu.Unlock(); f() }
+
+// nftFake can fail and lose its table.
+type nftFake struct {
+	mu     sync.Mutex
+	broken bool
+	table  bool
+}
+
+func (n *nftFake) Run(_ context.Context, s string) error {
+	n.mu.Lock()
+	defer n.mu.Unlock()
+	if n.broken || (strings.HasPrefix(s, "list table") && !n.table) {
+		return errors.New("nft")
+	}
+	if strings.Contains(s, "chain input") {
+		n.table = true
+	}
+	return nil
+}
+
+func superviseSetup(t *testing.T) (*Agent, *fakeAPI, *kernel, *nftFake, *time.Time) {
+	a, f, _ := setup(t, config.ConfirmCode)
+	clock := time.Unix(1_800_000_000, 0)
+	a.Now = func() time.Time { return clock }
+	k, n := &kernel{now: a.Now}, &nftFake{}
+	a.Tunnel, a.FW = k, fw.New(n)
+	return a, f, k, n, &clock
+}
+
+// The computer starts before DNS (or the network, or the module) is there: the reports arrive over the public address
+// and say that the tunnel is missing; it stands as soon as the reason is gone.
+func TestStartTooEarly(t *testing.T) {
+	for want, cause := range map[string]error{VPNDNS: errDNS, VPNInterface: errors.New("wg: creating wg-gc: operation not supported")} {
+		a, f, k, n, _ := superviseSetup(t)
+		ctx := context.Background()
+		k.err, n.broken = cause, true
+		a.supervise(ctx)
+		_ = a.register(ctx)
+		_ = a.heartbeat(ctx)
+		if s := a.Status(); s.VPN.Connected || s.VPN.Problem != want || s.Firewall {
+			t.Fatalf("%s: %+v", want, s.VPN)
+		}
+		for _, c := range append(f.find("POST", "host/register"), f.find("POST", "host/state")...) {
+			if v, _ := c.body["vpn"].(map[string]any); v["connected"] != false || v["problem"] != want {
+				t.Fatalf("%s reports %v", c.path, c.body["vpn"])
+			}
+		}
+		k.set(func() { k.err = nil })
+		n.broken = false
+		a.supervise(ctx)
+		if s := a.Status(); !s.VPN.Connected || s.VPN.Problem != "" || !s.Firewall || a.net.fails != 0 {
+			t.Fatalf("%s: %+v", want, s.VPN)
+		}
+		_ = a.heartbeat(ctx)
+		hb := f.find("POST", "host/state")
+		if v, _ := hb[len(hb)-1].body["vpn"].(map[string]any); v["connected"] != true || v["lastHandshake"] == nil {
+			t.Fatalf("%v", v)
+		}
+		applied := k.applied
+		a.supervise(ctx)
+		if k.applied != applied {
+			t.Fatal("a standing tunnel was touched")
+		}
+	}
+}
+
+func TestInterfaceAndTableDeleted(t *testing.T) {
+	a, _, k, n, _ := superviseSetup(t)
+	ctx := context.Background()
+	a.supervise(ctx)
+	k.set(func() { k.there = false })
+	n.table = false
+	if a.Status().VPN.Problem != VPNInterface {
+		t.Fatal(a.Status().VPN)
+	}
+	a.supervise(ctx)
+	if !a.Status().VPN.Connected || !n.table {
+		t.Fatal("not repaired")
+	}
+}
+
+func TestServerMovedOrSilent(t *testing.T) {
+	a, _, k, _, clock := superviseSetup(t)
+	ctx := context.Background()
+	a.supervise(ctx)
+	first := clock.Unix()
+	k.set(func() { k.silent = true })
+	*clock = clock.Add(100 * time.Second)
+	if a.Status().VPN.Problem != "" {
+		t.Fatal("a quiet minute is no trouble")
+	}
+	*clock = clock.Add(200 * time.Second)
+	n := k.applied
+	a.supervise(ctx) // resolves the name anew
+	if s := a.Status(); k.applied != n+1 || s.VPN.Problem != VPNNoHandshake || s.VPN.LastHandshake.Unix() != first {
+		t.Fatalf("applied %d, %+v", k.applied, s.VPN)
+	}
+	k.set(func() { k.silent = false })
+	a.supervise(ctx)
+	if !a.Status().VPN.Connected {
+		t.Fatal("not back")
+	}
+}
+
+func TestFirstHandshakeTakesAMoment(t *testing.T) {
+	a, _, k, _, clock := superviseSetup(t)
+	k.silent = true
+	a.supervise(context.Background())
+	if a.Status().VPN.Problem != VPNConnecting {
+		t.Fatal(a.Status().VPN)
+	}
+	*clock = clock.Add(time.Minute)
+	if a.Status().VPN.Problem != VPNNoHandshake {
+		t.Fatal(a.Status().VPN)
+	}
+}
+
+// The loop itself: DNS comes later, the tunnel stands soon after and the plugin hears of it at once.
+func TestSuperviseLoopTriesAgain(t *testing.T) {
+	a, f, k, _, _ := superviseSetup(t)
+	a.Timing = Timing{Heartbeat: time.Hour, RetryMin: time.Millisecond, RetryMax: time.Millisecond, Check: 5 * time.Millisecond}
+	k.err = errDNS
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	go a.superviseLoop(ctx)
+	go a.registerLoop(ctx)
+	time.Sleep(30 * time.Millisecond)
+	k.set(func() { k.err = nil })
+	for ctx.Err() == nil {
+		if hb := f.find("POST", "host/state"); len(hb) > 0 {
+			if v, _ := hb[len(hb)-1].body["vpn"].(map[string]any); v["connected"] == true {
+				return
+			}
+		}
+		time.Sleep(2 * time.Millisecond)
+	}
+	t.Fatal("never connected or never told")
+}
+
+// An interface of an earlier run may hold an older key: the settings on disk go in once in any case.
+func TestSettingsGoInOnce(t *testing.T) {
+	a, _, k, _, _ := superviseSetup(t)
+	k.there, k.hand = true, a.now().Unix()
+	k.err = errDNS
+	a.supervise(context.Background())
+	k.set(func() { k.err = nil })
+	a.supervise(context.Background())
+	a.supervise(context.Background())
+	if k.applied != 2 {
+		t.Fatalf("applied %d times", k.applied)
+	}
+}

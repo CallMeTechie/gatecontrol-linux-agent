@@ -4,6 +4,19 @@ Releases entstehen automatisch beim Merge auf `main` (`.github/workflows/release
 `[Unreleased]` wird dabei zur Version. · Releases are made automatically on a merge to `main`; the
 `[Unreleased]` section then becomes the version.
 
+## [Unreleased]
+
+* **Nach einem Neustart des Rechners kommt das VPN zuverlässig zurück.** Bisher richtete der Dienst den Tunnel genau einmal
+  ein. War in dem Moment DNS, das Netz oder das Kernel-Modul noch nicht bereit, blieb er weg, bis jemand den Dienst neu
+  startete. Jetzt versucht er es mit wachsender Pause weiter (höchstens 30 Sekunden).
+* Er prüft den Tunnel und die Firewall-Tabelle danach alle 30 Sekunden und stellt sie wieder her: Schnittstelle gelöscht,
+  `nft flush ruleset`, Server unter neuer Adresse (DynDNS).
+* `status` und der Herzschlag sagen, wenn das VPN fehlt und warum (`vpn`: `connected`, `problem`, `lastHandshake`).
+  Ältere Plugins ignorieren das Feld.
+* Nach einer neuen Anmeldung bleibt keine alte VPN-Adresse auf der Schnittstelle.
+* · The tunnel comes back after a restart of the computer (retries, watched every 30 seconds), status and heartbeat say
+  when the VPN is missing.
+
 ## [1.1.0] — 2026-12-16
 
 * **GateControl-Schlüssel im Fernzugriff:** Ein kleiner Root-Helfer (`gatecontrol-agent-ssh.path` →
