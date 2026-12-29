@@ -46,6 +46,8 @@ Options: `--name <device name>` (default: host name), `--wg wg-quick` (when netl
 container; needs `wireguard-tools`), `--interface <name>` (default `wg-gc`). The agent routes **only GateControl's
 VPN network** – no default route, no DNS.
 
+Running `enroll` again starts anew: code only, confirmation at the device, nothing shared. Then run `share …` once more.
+
 ## 3. Share SSH
 
 `sudo gatecontrol-agent share ssh --as alice --tmux` — the agent adds GateControl's public key to

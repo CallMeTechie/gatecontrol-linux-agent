@@ -291,18 +291,13 @@ func (a *Agent) detectNow(ctx context.Context) {
 	a.mu.Unlock()
 }
 
-// body of host/register (withName) or host/state. shareMode only goes with a change of the CLI (share open|code) the
-// plugin has not got yet — also one made while the service or the plugin did not answer, or kept by a new enrollment:
-// a switch in the portal stays when the service restarts.
+// body of host/register (withName) or host/state. It never carries the share mode: see deliverShare.
 func (a *Agent) body(withName bool) Register {
 	a.mu.Lock()
 	defer a.mu.Unlock()
 	r := Register{Platform: "linux", AppVersion: version.Version, OS: a.Sys.OSOf(), SSH: a.reports, Desktop: a.desk, VPN: a.vpnInfoLocked()}
 	if withName {
 		r.Name = a.cfg.Name
-		if a.st.ShareSent != "" && a.st.ShareSent != a.cfg.ShareMode {
-			r.ShareMode = a.cfg.ShareMode
-		}
 	} else {
 		r.Online = true
 	}
@@ -313,8 +308,7 @@ func (a *Agent) body(withName bool) Register {
 func (a *Agent) register(ctx context.Context) error {
 	a.detectNow(ctx)
 	var ans HostAnswer
-	b := a.body(true)
-	if err := a.API.Plugin(ctx, http.MethodPost, "host/register", b, &ans); err != nil {
+	if err := a.API.Plugin(ctx, http.MethodPost, "host/register", a.body(true), &ans); err != nil {
 		a.mu.Lock()
 		a.registered = false
 		a.problem = api.CodeOf(err)
@@ -327,10 +321,6 @@ func (a *Agent) register(ctx context.Context) error {
 	a.mu.Lock()
 	a.registered, a.host, a.problem, a.lastOK = true, ans, "", a.now()
 	a.shareMode, a.allowOpen = ans.Host.ShareMode, ans.Host.AllowOpen
-	if b.ShareMode != "" {
-		a.st.ShareSent = b.ShareMode
-		_ = a.Store.SaveState(a.st)
-	}
 	a.noteSSHLocked(ans.Host.SSH)
 	if a.st.DeviceID != ans.Host.DeviceID {
 		a.st.DeviceID = ans.Host.DeviceID
@@ -388,6 +378,9 @@ func (a *Agent) registerLoop(ctx context.Context) {
 			continue
 		}
 		fails = 0
+		if err := a.deliverShare(ctx, false); err != nil {
+			a.Log.Warn("share mode not delivered — trying again", "code", api.CodeOf(err), "err", err)
+		}
 		for ctx.Err() == nil {
 			if !a.waitBeat(ctx) {
 				return
@@ -421,6 +414,9 @@ func (a *Agent) heartbeat(ctx context.Context) error {
 	}
 	// a new key (GateControl changes its key) or the switch: the helper writes the line
 	a.syncWant()
+	if err := a.deliverShare(ctx, false); err != nil {
+		a.Log.Warn("share mode not delivered — trying again", "code", api.CodeOf(err), "err", err)
+	}
 	for _, r := range ans.Pending {
 		a.onRequest(ctx, r)
 	}
@@ -852,14 +848,8 @@ func (a *Agent) reload(ctx context.Context, setShare, ssh bool) (*ReloadAnswer, 
 	if err := a.register(ctx); err != nil {
 		return nil, err
 	}
-	if setShare && cfg.ShareMode != a.shareModeNow() {
-		if err := a.API.Plugin(ctx, http.MethodPut, "host/share", map[string]string{"shareMode": cfg.ShareMode}, nil); err != nil {
-			return nil, err
-		}
-		a.mu.Lock()
-		a.shareMode, a.st.ShareSent = cfg.ShareMode, cfg.ShareMode
-		_ = a.Store.SaveState(a.st)
-		a.mu.Unlock()
+	if err := a.deliverShare(ctx, setShare); err != nil {
+		return nil, err
 	}
 	w, ok := a.sshWant()
 	a.mu.Lock()
@@ -873,6 +863,49 @@ func (a *Agent) reload(ctx context.Context, setShare, ssh bool) (*ReloadAnswer, 
 		r.SSHWantOn = ok && w.On
 	}
 	return r, nil
+}
+
+// openFresh: a "share open" that did not get through is caught up on this long, not later (somebody may have thought again).
+const openFresh = 15 * time.Minute
+
+// deliverShare tells the plugin what `share open|code` set and is not confirmed yet — whether the service, the plugin or the
+// network did not answer then. In doubt the stricter way: "code" is told until the server names it, "open" only while it is
+// fresh and never against the lock of an administrator (allowing it again later does not switch it on).
+func (a *Agent) deliverShare(ctx context.Context, now bool) error {
+	a.mu.Lock()
+	mode, seq, server, lock := a.cfg.ShareMode, a.cfg.ShareSeq, a.shareMode, !a.allowOpen
+	waits := seq != a.st.ShareSeq
+	a.mu.Unlock()
+	if !waits && !now {
+		return nil
+	}
+	stale := mode == "open" && !now && (lock || a.now().Sub(time.Unix(0, seq)) > openFresh)
+	var err error
+	if server != mode && !stale {
+		var ans struct {
+			ShareMode string `json:"shareMode"`
+		}
+		err = a.API.Plugin(ctx, http.MethodPut, "host/share", map[string]string{"shareMode": mode}, &ans)
+		if err == nil && ans.ShareMode != "" && ans.ShareMode != mode {
+			err = &api.Error{Code: "share_not_confirmed", Text: "the server still says " + ans.ShareMode}
+		}
+	}
+	dropped := mode == "open" && (stale || api.CodeOf(err) == "not_allowed")
+	if err != nil && !dropped {
+		return err
+	}
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	if err == nil && !stale {
+		a.shareMode = mode
+	}
+	if a.st.ShareSeq != seq {
+		a.st.ShareSeq = seq
+		if e := a.Store.SaveState(a.st); e != nil && err == nil {
+			err = e
+		}
+	}
+	return err
 }
 
 func (a *Agent) shareModeNow() string {

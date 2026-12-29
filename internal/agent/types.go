@@ -84,7 +84,6 @@ type Register struct {
 	SSH        SSHInfo     `json:"ssh"`
 	Desktop    DesktopInfo `json:"desktop"`
 	VPN        *VPNInfo    `json:"vpn,omitempty"` // older plugins ignore it
-	ShareMode  string      `json:"shareMode,omitempty"`
 	Online     bool        `json:"online,omitempty"`
 }
 

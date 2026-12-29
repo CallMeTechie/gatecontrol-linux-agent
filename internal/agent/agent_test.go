@@ -277,29 +277,103 @@ func TestDefaultAsksAtTheDevice(t *testing.T) {
 	}
 }
 
-// "share open" that did not get through (or kept by a new enrollment) reaches the plugin with the next registration —
-// once: a lock or a switch in GateControl afterwards stays.
-func TestShareModeCatchesUp(t *testing.T) {
+// cli writes agent.json as `share open|code` does.
+func cli(t *testing.T, a *Agent, mode string, at time.Time) {
+	t.Helper()
+	cfg, err := a.Store.LoadAgent()
+	if err != nil {
+		t.Fatal(err)
+	}
+	cfg.ShareMode, cfg.ShareSeq = mode, at.UnixNano()
+	if err := a.Store.SaveAgent(cfg); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func (f *fakeAPI) server(mode string, allowOpen bool) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	o := map[bool]string{true: "true", false: "false"}[allowOpen]
+	f.answer["POST host/register"] = `{"host":{"deviceId":1,"state":"ready","shareMode":"` + mode + `","allowOpen":` + o + `}}`
+	f.answer["POST host/state"] = `{"shareMode":"` + mode + `","allowOpen":` + o + `,"pending":[]}`
+}
+
+func (f *fakeAPI) puts() (out []any) {
+	for _, c := range f.find("PUT", "host/share") {
+		out = append(out, c.body["shareMode"])
+	}
+	return out
+}
+
+// What the CLI set reaches the plugin even when the service or the plugin did not answer — above all the stricter way: a
+// "share code" is asked for with every report until the server confirms it.
+func TestShareCodeIsNeverLost(t *testing.T) {
 	a, f, _ := setup(t, config.ConfirmCode)
 	ctx := context.Background()
-	modes := func() (out []any) {
-		for _, c := range f.find("POST", "host/register") {
-			out = append(out, c.body["shareMode"])
-		}
-		return out
+	f.server("open", true)
+	cli(t, a, "code", a.now())
+	f.errs["PUT host/share"] = &api.Error{Status: 503, Code: "not_running"}
+	if _, err := a.reload(ctx, true, false); err == nil {
+		t.Fatal("the command must say that it did not get through")
 	}
-	a.cfg.ShareMode = "open"
-	_ = a.register(ctx) // set up before 1.2: nothing is known, nothing is sent
-	a.st.ShareSent = "code"
-	f.errs["POST host/register"] = &api.Error{Status: 503, Code: "not_running"}
+	_ = a.heartbeat(ctx)
+	// an answer that names another mode is no confirmation
+	delete(f.errs, "PUT host/share")
+	f.answer["PUT host/share"] = `{"shareMode":"open"}`
+	_ = a.heartbeat(ctx)
+	f.answer["PUT host/share"] = `{"shareMode":"code"}`
+	_ = a.heartbeat(ctx)
+	f.server("code", true)
+	_ = a.heartbeat(ctx)
 	_ = a.register(ctx)
-	delete(f.errs, "POST host/register")
-	_ = a.register(ctx)
-	_ = a.register(ctx)
-	if got := modes(); len(got) != 4 || got[0] != nil || got[1] != "open" || got[2] != "open" || got[3] != nil {
+	if got := f.puts(); len(got) != 4 || got[3] != "code" {
 		t.Fatalf("%v", got)
 	}
-	if st, err := a.Store.LoadState(); err != nil || st.ShareSent != "open" {
-		t.Fatalf("%+v %v", st, err)
+	if a.shareModeNow() != "code" {
+		t.Fatal(a.shareModeNow())
+	}
+	// a restart of the service in between keeps it too
+	st, _ := a.Store.LoadState()
+	cfg, _ := a.Store.LoadAgent()
+	if st.ShareSeq != cfg.ShareSeq {
+		t.Fatalf("%d %d", st.ShareSeq, cfg.ShareSeq)
+	}
+}
+
+// "share open" is caught up on too, but only while it is fresh and never against a lock of an administrator.
+func TestShareOpenCatchesUpCarefully(t *testing.T) {
+	ctx := context.Background()
+	for name, x := range map[string]struct {
+		allow bool
+		age   time.Duration
+		want  int
+	}{"fresh": {true, time.Minute, 1}, "old": {true, time.Hour, 0}, "locked": {false, time.Minute, 0}} {
+		a, f, _ := setup(t, config.ConfirmCode)
+		f.server("code", x.allow)
+		cli(t, a, "open", a.now().Add(-x.age))
+		cfg, _ := a.Store.LoadAgent()
+		a.cfg = cfg
+		_ = a.register(ctx)
+		_ = a.deliverShare(ctx, false) // as registerLoop does
+		f.server("code", true) // allowing it again does not switch it on
+		_ = a.heartbeat(ctx)
+		_ = a.heartbeat(ctx)
+		if got := f.puts(); len(got) != x.want {
+			t.Errorf("%s: %v", name, got)
+		}
+		for _, c := range f.find("POST", "host/register") {
+			if c.body["shareMode"] != nil {
+				t.Errorf("%s: register carries %v", name, c.body["shareMode"])
+			}
+		}
+	}
+	// set up before 1.2: nothing waits, a switch in GateControl stays
+	a, f, _ := setup(t, config.ConfirmCode)
+	a.cfg.ShareMode = "open"
+	f.server("code", true)
+	_ = a.register(ctx)
+	_ = a.heartbeat(ctx)
+	if got := f.puts(); len(got) != 0 {
+		t.Fatalf("%v", got)
 	}
 }

@@ -58,6 +58,8 @@ braucht `wireguard-tools`), `--interface <name>` (Standard `wg-gc`).
 Der Agent routet **nur das VPN-Netz** von GateControl – keine Standardroute, kein DNS. Der Rest des Rechners
 bleibt, wie er ist.
 
+Eine erneute Anmeldung mit `enroll` beginnt neu: nur mit Code, Bestätigung am Gerät, nichts freigegeben. Danach `share …` noch einmal ausführen.
+
 ## 3. SSH freigeben
 
 ```

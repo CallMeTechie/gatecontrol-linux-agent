@@ -3,7 +3,11 @@ package main
 import (
 	"bytes"
 	"context"
+	"encoding/base64"
+	"encoding/json"
 	"errors"
+	"net/http"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"strings"
@@ -215,5 +219,50 @@ func TestForbiddenIsNotUnreachable(t *testing.T) {
 		if code := a.exitCode(a.main(context.Background(), []string{cmd})); code != exitUsage || !strings.Contains(e.String(), "sudo gatecontrol-agent "+cmd) {
 			t.Fatalf("%s: exit %d %s", cmd, code, e.String())
 		}
+	}
+}
+
+// enrollServer answers one enrollment like GateControl.
+func enrollServer(t *testing.T) string {
+	srv := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/api/v1/client/enroll" {
+			w.WriteHeader(http.StatusNotFound)
+			return
+		}
+		key := base64.StdEncoding.EncodeToString(make([]byte, 32))
+		_ = json.NewEncoder(w).Encode(map[string]any{"ok": true, "token": "gc_example", "peerId": 7, "peerName": "x", "hash": "1", "vpn": map[string]string{"subnet": "10.8.0.0/24", "gateway": "10.8.0.1"},
+			"config": "[Interface]\nPrivateKey = " + key + "\nAddress = 10.8.0.41/32\n[Peer]\nPublicKey = " + key + "\nEndpoint = 192.0.2.1:51820\nAllowedIPs = 0.0.0.0/0\n"})
+	}))
+	t.Cleanup(srv.Close)
+	old := http.DefaultTransport
+	http.DefaultTransport = srv.Client().Transport
+	t.Cleanup(func() { http.DefaultTransport = old })
+	return srv.URL
+}
+
+func (f *fakeSys) Systemctl(context.Context, ...string) error { return nil }
+
+// A new enrollment is a new device, perhaps of another person: „no code“, „the code is enough“ and the shares of the earlier
+// one do not live on.
+func TestEnrollStartsStrict(t *testing.T) {
+	a, _, e := testApp(t, "en", 0)
+	a.sys = &fakeSys{}
+	url := enrollServer(t)
+	old := &config.Agent{Server: url, Name: "alt", ShareMode: "open", ShareSeq: 5, Confirm: config.ConfirmCode, SSH: config.SSHShare{Enabled: true, User: "daemon", Tmux: true}, Desktop: config.DesktopShare{Enabled: true}}
+	old.Defaults()
+	if err := a.store.SaveAgent(old); err != nil {
+		t.Fatal(err)
+	}
+	a.in = strings.NewReader("7F3A-91C2-0B5D-E448\n")
+	if code := a.exitCode(a.main(context.Background(), []string{"enroll", url, "--code-stdin"})); code != exitOK {
+		t.Fatalf("exit %d %s", code, e.String())
+	}
+	cfg, err := a.store.LoadAgent()
+	if err != nil {
+		t.Fatal(err)
+	}
+	st, _ := a.store.LoadState()
+	if cfg.ShareMode != "code" || cfg.Confirm != config.ConfirmAsk || cfg.SSH.Enabled || cfg.Desktop.Enabled || cfg.ShareSeq != st.ShareSeq {
+		t.Fatalf("%+v %+v", cfg, st)
 	}
 }

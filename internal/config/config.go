@@ -91,16 +91,18 @@ type DesktopShare struct {
 
 // Agent is agent.json.
 type Agent struct {
-	Server    string       `json:"server"`
-	Name      string       `json:"name"`
-	WGMode    string       `json:"wgMode"`
-	Interface string       `json:"interface"`
-	Subnet    string       `json:"subnet,omitempty"`
-	Hub       string       `json:"hub,omitempty"`
-	ShareMode string       `json:"shareMode"` // code | open
-	Confirm   string       `json:"confirm"`
-	SSH       SSHShare     `json:"ssh"`
-	Desktop   DesktopShare `json:"desktop"`
+	Server    string `json:"server"`
+	Name      string `json:"name"`
+	WGMode    string `json:"wgMode"`
+	Interface string `json:"interface"`
+	Subnet    string `json:"subnet,omitempty"`
+	Hub       string `json:"hub,omitempty"`
+	ShareMode string `json:"shareMode"` // code | open
+	// ShareSeq marks a change by the CLI (unix nanoseconds): the service tells the plugin until State.ShareSeq is the same.
+	ShareSeq int64        `json:"shareSeq,omitempty"`
+	Confirm  string       `json:"confirm"`
+	SSH      SSHShare     `json:"ssh"`
+	Desktop  DesktopShare `json:"desktop"`
 }
 
 // Defaults fills empty fields.
@@ -214,8 +216,8 @@ type State struct {
 	// SSHRemote is the last switch of the plugin seen, SSHSource who switched last.
 	SSHRemote *SSHWish `json:"sshRemote,omitempty"`
 	SSHSource string   `json:"sshSource,omitempty"`
-	// ShareSent is the share mode of agent.json the plugin has got ("": from before 1.2, nothing to catch up on).
-	ShareSent string `json:"shareSent,omitempty"`
+	// ShareSeq is the change of agent.json (Agent.ShareSeq) the plugin has confirmed.
+	ShareSeq int64 `json:"shareSeq,omitempty"`
 }
 
 // ErrNotEnrolled: no token on disk.

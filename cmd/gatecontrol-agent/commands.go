@@ -263,17 +263,19 @@ func (a *app) enroll(ctx context.Context, args []string) error {
 	}
 	old, _ := a.store.LoadAgent()
 	cfg := &config.Agent{Server: server, Name: host, WGMode: *mode, Interface: *iface, Subnet: w.AllowedIPs, Hub: hub}
-	if old != nil && old.Server == server {
-		cfg.SSH, cfg.Desktop, cfg.ShareMode, cfg.Confirm = old.SSH, old.Desktop, old.ShareMode, old.Confirm
-	}
+	// a new enrollment is a new device, perhaps of another person: no share, no „without a code“ and no „the code is enough“ of
+	// the earlier one lives on, and GateControl's key of then goes
 	cfg.Defaults()
+	if old != nil {
+		sshhelper.RemoveEverywhere(a.store.P, old.SSH.User)
+	}
 	if err := a.store.SaveToken(res.Token); err != nil {
 		return err
 	}
 	if err := a.store.SaveWG(w); err != nil {
 		return err
 	}
-	if err := a.store.SaveState(&config.State{PeerID: res.PeerID, PeerName: res.PeerName, ShareSent: "code"}); err != nil {
+	if err := a.store.SaveState(&config.State{PeerID: res.PeerID, PeerName: res.PeerName}); err != nil {
 		return err
 	}
 	if err := a.store.SaveAgent(cfg); err != nil {
@@ -602,9 +604,9 @@ func (a *app) share(ctx context.Context, args []string) error {
 		}
 		cfg.Desktop = config.DesktopShare{Enabled: true, Kind: *kind, Port: *port}
 	case "open":
-		cfg.ShareMode = "open"
+		cfg.ShareMode, cfg.ShareSeq = "open", time.Now().UnixNano()
 	case "code":
-		cfg.ShareMode = "code"
+		cfg.ShareMode, cfg.ShareSeq = "code", time.Now().UnixNano()
 	default:
 		return fail(exitUsage, "gatecontrol-agent share ssh|desktop|open|code …")
 	}
