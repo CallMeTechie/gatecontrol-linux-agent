@@ -64,8 +64,8 @@ Gut zu wissen:
   Steht im Browser „Diese Seite ist zu“ und war das nicht dein Fenster, verbinde nichts und starte neu. Das andere Fenster ist dann zu.
 * Wer sich direkt als root anmeldet, ist dem Agent manchmal nicht bekannt. Dann gilt der Link für jedes Konto des Rechners. Die Konsole
   und die Seite sagen das. Gib ihn niemandem.
-* Fällt der Strom aus, während SSH installiert wird, bleibt SSH gesperrt, bis du die Seite noch einmal öffnest. Von Hand hebt
-  `sudo gatecontrol-agent setup-helper --release` die Sperre auf.
+* SSH, das schon läuft oder mit dem Rechner startet, behält seine Einstellungen. Ist es eingeschaltet, aber gerade angehalten, wird es nur
+  gestartet, wenn es keine Passwörter zulässt. Hat ein Administrator es gesperrt (`systemctl mask`), bleibt es gesperrt.
 
 ### In der Konsole
 

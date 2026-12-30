@@ -3,6 +3,8 @@ package prepare
 import (
 	"context"
 	"errors"
+	"fmt"
+	"maps"
 	"os"
 	"path/filepath"
 	"slices"
@@ -10,23 +12,115 @@ import (
 	"testing"
 )
 
+// fake is a computer with the units of a distribution. On Debian and Ubuntu sshd.service is another name of ssh.service.
 type fake struct {
 	*System
 	t        *testing.T
 	programs map[string]bool
-	enabled  map[string]bool
-	masked   map[string]bool
-	active   bool
+	units    map[string]string // the real units: enabled, disabled, masked; missing: there is none
+	active   map[string]bool
 	show     map[string]string // "unit property" → value
-	sshdT    string
+	sshdT    string            // instead of what the files say
 	fails    map[string]string // start of a command → output
 	calls    []string
+	cutAfter int // the power fails after so many commands (0: never)
+}
+
+type powerFailure struct{}
+
+func (f *fake) deb() bool { return f.programs["apt-get"] }
+
+func (f *fake) real(u string) string {
+	if f.deb() && u == "sshd.service" {
+		return "ssh.service"
+	}
+	return u
+}
+
+// bring the package openssh-server: it switches its service on, on Debian it starts it too
+func (f *fake) bring() {
+	f.programs["sshd"] = true
+	name := map[bool]string{true: "ssh", false: "sshd"}[f.deb()]
+	if f.units[name+".service"] != "masked" {
+		f.units[name+".service"] = "enabled"
+		if f.deb() {
+			f.active[name+".service"] = true
+		} else {
+			f.units[name+".service"] = "disabled"
+		}
+	}
+	if f.units[name+".socket"] == "" {
+		f.units[name+".socket"] = "disabled"
+	}
+	if _, err := os.Stat(f.path("/etc/ssh/sshd_config")); err != nil {
+		f.file("/etc/ssh/sshd_config", "Include /etc/ssh/sshd_config.d/*.conf\nKbdInteractiveAuthentication no\nUsePAM yes\n")
+	}
+}
+
+// settings: what sshd would say
+func (f *fake) settings() string {
+	if f.sshdT != "" {
+		return f.sshdT
+	}
+	r := &reading{s: f.System, seen: map[string]bool{}, values: map[string]string{}}
+	r.file("/etc/ssh/sshd_config")
+	or := func(k, d string) string {
+		if v := r.values[k]; v != "" {
+			return v
+		}
+		return d
+	}
+	return "Port 22\nPasswordAuthentication " + or("passwordauthentication", "yes") + "\nKbdInteractiveAuthentication " + or("kbdinteractiveauthentication", "yes") + "\n"
+}
+
+func (f *fake) systemctl(args []string) (string, error) {
+	u := f.real(args[len(args)-1])
+	alias := u != args[len(args)-1]
+	switch args[0] {
+	case "is-active":
+		for _, x := range args[2:] {
+			if f.active[f.real(x)] {
+				return "", nil
+			}
+		}
+		return "", errors.New("exit 3")
+	case "is-enabled":
+		switch st := f.units[u]; {
+		case alias && st == "enabled":
+			return "alias\n", nil
+		case alias, st == "":
+			return "not-found\n", errors.New("exit 4")
+		case st != "enabled":
+			return st + "\n", errors.New("exit 1")
+		}
+		return "enabled\n", nil
+	case "show":
+		return f.show[args[4]+" "+args[2]] + "\n", nil
+	case "stop":
+		f.active[u] = false
+		return "", nil
+	}
+	if f.units[u] == "" || f.units[u] == "masked" {
+		return "Unit is masked or missing.", errors.New("exit 1")
+	}
+	switch args[0] {
+	case "start":
+		f.active[u] = true
+	case "enable", "disable":
+		f.units[u] = args[0] + "d"
+		if args[1] == "--now" {
+			f.active[u] = args[0] == "enable"
+		}
+	default:
+		f.t.Fatalf("systemctl %v", args)
+	}
+	return "", nil
 }
 
 func newFake(t *testing.T) *fake {
-	f := &fake{t: t, programs: map[string]bool{"apt-get": true, "sshd": true, "nft": true, "tmux": true}, enabled: map[string]bool{}, masked: map[string]bool{}, fails: map[string]string{},
-		sshdT: "Port 22\nPasswordAuthentication no\nKbdInteractiveAuthentication no\npubkeyauthentication yes\n",
+	f := &fake{t: t, programs: map[string]bool{"apt-get": true, "sshd": true, "nft": true, "tmux": true}, units: map[string]string{"ssh.service": "disabled", "ssh.socket": "disabled"}, active: map[string]bool{}, fails: map[string]string{},
 		show: map[string]string{"ssh.service ExecStart": "{ path=/usr/sbin/sshd ; argv[]=/usr/sbin/sshd -D $SSHD_OPTS ; ignore_errors=no ; start_time=[n/a] }",
+			"sshd.service ExecStart":       "{ path=/usr/sbin/sshd ; argv[]=/usr/sbin/sshd -D $OPTIONS ; ignore_errors=no ; start_time=[n/a] }",
 			"ssh.service EnvironmentFiles": "/etc/default/ssh (ignore_errors=yes)", "ssh.socket Accept": "no", "ssh.socket Triggers": "ssh.service"}}
 	f.System = &System{Root: t.TempDir(), WireGuard: func() bool { return true },
 		LookPath: func(p string) (string, error) {
@@ -35,51 +129,45 @@ func newFake(t *testing.T) *fake {
 			}
 			return "", errors.New("missing")
 		},
-		Run: func(_ context.Context, name string, args ...string) (string, error) {
+		Run: func(_ context.Context, name string, args ...string) (out string, err error) {
 			c := name + " " + strings.Join(args, " ")
 			f.calls = append(f.calls, c)
+			defer func() {
+				if f.cutAfter > 0 && len(f.calls) == f.cutAfter {
+					panic(powerFailure{})
+				}
+			}()
 			for k, out := range f.fails {
 				if strings.HasPrefix(c, k) {
 					return out, errors.New("exit 1")
 				}
 			}
 			switch {
-			case strings.HasPrefix(c, "systemctl is-active"):
-				if !f.active {
-					return "", errors.New("inactive")
-				}
-			case strings.HasPrefix(c, "systemctl is-enabled"):
-				u := args[len(args)-1]
-				if f.masked[u] {
-					return "masked\n", errors.New("exit 1")
-				}
-				if !f.enabled[u] {
-					return "disabled\n", errors.New("exit 1")
-				}
-				return "enabled\n", nil
-			case strings.HasPrefix(c, "systemctl mask"), strings.HasPrefix(c, "systemctl unmask"):
-				f.masked[args[len(args)-1]] = args[0] == "mask"
-			case strings.HasPrefix(c, "systemctl disable"):
-				f.enabled[args[len(args)-1]] = false
-			case strings.HasPrefix(c, "systemctl enable"):
-				if f.masked[args[len(args)-1]] {
-					return "masked", errors.New("exit 1")
-				}
-				f.enabled[args[len(args)-1]] = true
-			case strings.HasPrefix(c, "systemctl show"):
-				return f.show[args[4]+" "+args[2]] + "\n", nil
+			case name == "systemctl":
+				return f.systemctl(args)
 			case c == "sshd -T":
-				return f.sshdT, nil
-			case strings.HasPrefix(c, "apt-get install"):
-				f.enabled["ssh.service"] = true // as the package does
+				return f.settings(), nil
+			case strings.HasPrefix(c, "apt-get install"), strings.HasPrefix(c, "dnf install"):
 				for _, p := range args {
-					f.programs[map[string]string{"openssh-server": "sshd", "nftables": "nft"}[p]] = true
+					if p == "openssh-server" {
+						f.bring()
+					}
+					f.programs[map[string]string{"nftables": "nft"}[p]] = true
+					f.programs[p] = true
 				}
 			}
 			return "", nil
 		}}
 	f.file("/etc/os-release", "ID=debian\nVERSION_ID=\"13\"\n")
 	f.file("/etc/ssh/sshd_config", "Include /etc/ssh/sshd_config.d/*.conf\nKbdInteractiveAuthentication no\nUsePAM yes\n")
+	return f
+}
+
+// remove the package, as if it had never been there
+func (f *fake) without() *fake {
+	f.units = map[string]string{}
+	f.programs = map[string]bool{"apt-get": f.deb(), "dnf": !f.deb()}
+	_ = os.RemoveAll(f.path("/etc/ssh"))
 	return f
 }
 
@@ -97,10 +185,6 @@ func (f *fake) file(p, text string) {
 func (f *fake) add(p, text string) {
 	b, _ := os.ReadFile(f.path(p))
 	f.file(p, string(b)+text)
-}
-
-func (f *fake) did(prefix string) bool {
-	return slices.ContainsFunc(f.calls, func(c string) bool { return strings.HasPrefix(c, prefix) })
 }
 
 func codeOf(err error) string {
@@ -142,68 +226,45 @@ func TestCheck(t *testing.T) {
 	}
 }
 
-func TestPrepareFreshSSH(t *testing.T) {
-	f := newFake(t)
-	f.programs = map[string]bool{"apt-get": true}
+func TestPrepareNewSSH(t *testing.T) {
+	f := newFake(t).without()
 	r, undo, err := f.Prepare(context.Background(), true)
-	if err != nil || !r.FreshSSH {
-		t.Fatalf("%+v %v", r, err)
+	if err != nil || !r.FreshSSH || f.units["ssh.service"] != "enabled" || !f.active["ssh.service"] {
+		t.Fatalf("%+v %v %v", r, err, f.units)
 	}
-	b, err := os.ReadFile(f.path(dropin))
-	if err != nil || !strings.Contains(string(b), "\nPasswordAuthentication no\nKbdInteractiveAuthentication no\n") {
-		t.Fatalf("%q %v", b, err)
+	if b, _ := os.ReadFile(f.path(dropin)); !strings.Contains(string(b), "\nPasswordAuthentication no\nKbdInteractiveAuthentication no\n") {
+		t.Fatalf("%q", b)
 	}
-	at := func(prefix string) int {
-		return slices.IndexFunc(f.calls, func(c string) bool { return strings.HasPrefix(c, prefix) })
-	}
-	mask, install, unmask, check, start := at("systemctl mask ssh.service"), at("apt-get install"), at("systemctl unmask"), at("sshd -T"), at("systemctl enable --now ssh.service")
-	if mask < 0 || mask > install || install > unmask || unmask > check || check > start {
-		t.Fatalf("wrong order: %v", f.calls)
-	}
-	if !f.enabled["ssh.service"] || f.masked["ssh.service"] || f.held() {
-		t.Fatal("not on, or something is left")
-	}
-	if !strings.HasSuffix(f.calls[install], " nftables openssh-server tmux") {
-		t.Fatal(f.calls[install])
+	if !slices.ContainsFunc(f.calls, func(c string) bool {
+		return strings.HasPrefix(c, "apt-get install") && strings.HasSuffix(c, " nftables openssh-server tmux")
+	}) {
+		t.Fatal(f.calls)
 	}
 	undo()
-	if _, err := os.Stat(f.path(dropin)); !errors.Is(err, os.ErrNotExist) || !f.did("systemctl disable --now ssh.service") {
+	if _, err := os.Stat(f.path(dropin)); !errors.Is(err, os.ErrNotExist) || f.units["ssh.service"] != "disabled" || f.active["ssh.service"] {
 		t.Fatal("not taken back")
 	}
 }
 
 func TestPrepareRunningSSH(t *testing.T) {
 	f := newFake(t)
-	f.active = true
+	f.active["ssh.service"], f.units["ssh.service"] = true, "enabled"
 	f.sshdT = "port 2222\npasswordauthentication yes\n"
 	r, undo, err := f.Prepare(context.Background(), false)
 	if err != nil || r.FreshSSH || !r.OtherSSH {
 		t.Fatalf("%+v %v", r, err)
 	}
 	undo()
-	for _, p := range []string{"systemctl mask", "systemctl enable", "systemctl disable", "systemctl stop", "apt-get"} {
-		if f.did(p) {
-			t.Errorf("a running SSH stays as it is: %v", f.calls)
-		}
-	}
-	if _, err := os.Stat(f.path(dropin)); err == nil {
-		t.Error("its settings too")
-	}
 }
 
-func TestPrepareTakesBack(t *testing.T) {
-	f := newFake(t)
-	f.programs = map[string]bool{"apt-get": true}
-	f.enabled["ssh.service"] = true
+func TestInstallationFails(t *testing.T) {
+	f := newFake(t).without()
 	f.fails["apt-get"] = "E: Failed to fetch"
 	r, undo, err := f.Prepare(context.Background(), true)
 	if codeOf(err) != InstallError || !r.OldLists || !strings.Contains(err.Error(), "Failed to fetch") {
 		t.Fatalf("%v", err)
 	}
 	undo()
-	if f.held() || f.did("systemctl enable") || !f.did("systemctl unmask") || !f.did("systemctl stop ssh.service") || f.did("systemctl disable --now ssh.service") || !f.did("systemctl disable --now sshd.service") {
-		t.Fatalf("%v", f.calls)
-	}
 	// settings of somebody else at the same place stay
 	f = newFake(t)
 	f.file(dropin, "# mine\n")
@@ -211,6 +272,177 @@ func TestPrepareTakesBack(t *testing.T) {
 	undo()
 	if b, _ := os.ReadFile(f.path(dropin)); string(b) != "# mine\n" {
 		t.Fatalf("%q", b)
+	}
+}
+
+// ── the rule: whoever relies on SSH is never locked out, and nobody gets in who did not before ──
+
+const passwords = "PasswordAuthentication yes\nUsePAM yes\n" // and no Include
+
+var starts = map[string]func(f *fake, svc, sock string){
+	"runs":                      func(f *fake, svc, _ string) { f.units[svc], f.active[svc] = "enabled", true },
+	"runs, not switched on":     func(f *fake, svc, _ string) { f.active[svc] = true },
+	"switched on, stopped":      func(f *fake, svc, _ string) { f.units[svc] = "enabled" },
+	"switched off":              func(*fake, string, string) {},
+	"socket only, runs":         func(f *fake, _, sock string) { f.units[sock], f.active[sock] = "enabled", true },
+	"socket only, stopped":      func(f *fake, _, sock string) { f.units[sock] = "enabled" },
+	"locked":                    func(f *fake, svc, sock string) { f.units[svc], f.units[sock] = "masked", "masked" },
+	"socket locked, service on": func(f *fake, svc, sock string) { f.units[svc], f.units[sock] = "enabled", "masked" },
+	"not installed":             func(f *fake, _, _ string) { f.without() },
+	"not installed, old settings with passwords": func(f *fake, _, _ string) {
+		f.without()
+		f.file("/etc/ssh/sshd_config", passwords)
+	},
+	"not installed, old file before ours": func(f *fake, _, _ string) {
+		f.without()
+		f.file("/etc/ssh/sshd_config.d/00-a.conf", passwords)
+	},
+}
+
+type before struct {
+	units     map[string]string
+	active    map[string]bool
+	installed bool
+	files     string
+}
+
+func (f *fake) files() string {
+	var out []string
+	_ = filepath.WalkDir(f.path("/etc/ssh"), func(p string, d os.DirEntry, err error) error {
+		if err == nil && !d.IsDir() {
+			b, _ := os.ReadFile(p)
+			out = append(out, p+"="+string(b))
+		}
+		return nil
+	})
+	return strings.Join(out, "\n")
+}
+
+func (f *fake) snap() before {
+	return before{maps.Clone(f.units), maps.Clone(f.active), f.programs["sshd"], f.files()}
+}
+
+func anyActive(m map[string]bool) bool { return slices.Contains(slices.Collect(maps.Values(m)), true) }
+func anyOn(m map[string]string) bool {
+	return slices.Contains(slices.Collect(maps.Values(m)), "enabled")
+}
+
+// kept checks the rule. off: nothing came of it (refused), so everything has to be as before.
+func (f *fake) kept(what string, b before, off bool) {
+	f.t.Helper()
+	for u, st := range b.units {
+		if (st == "enabled" || st == "masked") && f.units[u] != st {
+			f.t.Errorf("%s: %s was %s and is %s\n%s", what, u, st, f.units[u], strings.Join(f.calls, "\n"))
+		}
+	}
+	for u, st := range f.units {
+		if st == "masked" && b.units[u] != "masked" {
+			f.t.Errorf("%s: %s is locked", what, u)
+		}
+	}
+	for u := range b.active {
+		if b.active[u] && !f.active[u] {
+			f.t.Errorf("%s: %s ran and does not any more", what, u)
+		}
+	}
+	if (anyActive(b.active) || anyOn(b.units)) && b.files != f.files() {
+		f.t.Errorf("%s: SSH in use has other settings", what)
+	}
+	if (anyActive(f.active) || anyOn(f.units)) && !anyActive(b.active) && !anyOn(b.units) && strings.Contains(f.settings(), "yes") {
+		f.t.Errorf("%s: SSH is on and takes passwords", what)
+	}
+	if !off {
+		return
+	}
+	if anyActive(f.active) != anyActive(b.active) || anyOn(f.units) != anyOn(b.units) {
+		f.t.Errorf("%s: SSH is not as before: %v %v", what, f.units, f.active)
+	}
+	if b.installed && b.files != f.files() {
+		f.t.Errorf("%s: other settings than before", what)
+	}
+}
+
+func TestNobodyIsLockedOut(t *testing.T) {
+	for _, family := range []string{"apt-get", "dnf"} {
+		for name, start := range starts {
+			for _, set := range []string{"", passwords} {
+				make := func(t *testing.T) (*fake, before) {
+					f := newFake(t)
+					svc, sock := "ssh.service", "ssh.socket"
+					if family == "dnf" {
+						delete(f.programs, "apt-get")
+						f.programs["dnf"] = true
+						svc, sock = "sshd.service", "sshd.socket"
+						f.units = map[string]string{svc: "disabled", sock: "disabled"}
+					}
+					if set != "" {
+						f.file("/etc/ssh/sshd_config", set)
+					}
+					start(f, svc, sock)
+					return f, f.snap()
+				}
+				t.Run(family+", "+name+map[bool]string{true: ", passwords", false: ""}[set != ""], func(t *testing.T) {
+					ctx := context.Background()
+					// the code is taken, or refused
+					f, b := make(t)
+					_, _, err := f.Prepare(ctx, true)
+					f.kept("done", b, false)
+					if err == nil && !anyActive(f.active) {
+						t.Errorf("no SSH after a good end: %v", f.calls)
+					}
+					if err != nil && !slices.Contains([]string{SSHPasswords, SSHUnclear, SSHLocked}, codeOf(err)) {
+						t.Error(err)
+					}
+					f, b = make(t)
+					_, undo, _ := f.Prepare(ctx, true)
+					undo()
+					f.kept("refused", b, true)
+					steps := len(f.calls)
+
+					// the power fails after every single command; the computer starts again, a person tries once more or does it by hand
+					for n := 1; n <= steps; n++ {
+						f, b := make(t)
+						f.cutAfter = n
+						func() {
+							defer func() {
+								if r := recover(); r != nil && r != (powerFailure{}) {
+									panic(r)
+								}
+							}()
+							_, undo, _ := f.Prepare(ctx, true)
+							undo()
+						}()
+						f.cutAfter = 0
+						cut := fmt.Sprintf("power failure after %q", f.calls[min(n, len(f.calls))-1])
+						f.active = map[string]bool{}
+						for u, st := range f.units {
+							f.active[u] = st == "enabled"
+						}
+						b.active = map[string]bool{} // after a restart what is switched on runs
+						for u, st := range b.units {
+							b.active[u] = st == "enabled"
+						}
+						f.kept(cut, b, false)
+						now := f.snap()
+						_, undo, _ := f.Prepare(ctx, true)
+						undo()
+						f.kept(cut+", then refused", now, false)
+						f.kept(cut+", then refused", b, false)
+						// switched on by hand after the failure: whatever comes then leaves it alone
+						if f.programs["sshd"] {
+							svc := f.mainUnit()
+							if f.units[svc] != "masked" {
+								f.units[svc], f.active[svc] = "enabled", true
+								now = f.snap()
+								_, undo, _ = f.Prepare(ctx, true)
+								undo()
+								f.kept(cut+", then by hand", now, true)
+							}
+						}
+					}
+				})
+			}
+		}
 	}
 }
 
@@ -252,9 +484,9 @@ func TestKeysOnly(t *testing.T) {
 		"options in the usual file": {func(f *fake) { f.file("/etc/default/ssh", "SSHD_OPTS=\"-o PasswordAuthentication=yes\"\n") }, SSHUnclear},
 		"no options in it":          {func(f *fake) { f.file("/etc/default/ssh", "# x\nSSHD_OPTS=\nSSHD_OPTS=\"\"\n") }, ""},
 		"options in the one of rpm": {func(f *fake) { f.file("/etc/sysconfig/sshd", "  OPTIONS=-oPasswordAuthentication=yes\n") }, SSHUnclear},
-		"socket":                    {func(f *fake) { f.enabled["ssh.socket"] = true }, ""},
-		"socket, one sshd for each": {func(f *fake) { f.enabled["ssh.socket"] = true; f.show["ssh.socket Accept"] = "yes" }, SSHUnclear},
-		"socket of something else":  {func(f *fake) { f.enabled["ssh.socket"] = true; f.show["ssh.socket Triggers"] = "x.service" }, SSHUnclear},
+		"socket":                    {func(f *fake) { f.units["ssh.socket"] = "enabled"; f.sshdT = "passwordauthentication no\n" }, ""},
+		"socket, one sshd for each": {func(f *fake) { f.units["ssh.socket"] = "enabled"; f.show["ssh.socket Accept"] = "yes" }, SSHUnclear},
+		"socket of something else":  {func(f *fake) { f.units["ssh.socket"] = "enabled"; f.show["ssh.socket Triggers"] = "x.service" }, SSHUnclear},
 		"systemd does not say it":   {func(f *fake) { f.fails["systemctl show"] = "" }, SSHUnclear},
 		"sshd knows more: [!z]": {func(f *fake) {
 			f.file("/etc/ssh/x/a.conf", "Match User kim\n")
@@ -277,48 +509,10 @@ func TestKeysOnly(t *testing.T) {
 			if got := codeOf(err); got != c.want {
 				t.Fatalf("%q, want %q (%v)", got, c.want, err)
 			}
-			if on := f.did("systemctl enable --now"); on != (c.want == "") {
-				t.Fatalf("SSH on: %v", on)
+			if anyActive(f.active) != (c.want == "") {
+				t.Fatalf("SSH on: %v", f.active)
 			}
 			undo()
 		})
-	}
-}
-
-func (f *fake) held() bool { _, err := os.Stat(f.path(heldFile)); return err == nil }
-
-// The power fails between the installation and the check: SSH stays locked after the restart, whatever the package switched on, and
-// the next run makes it as it was before.
-func TestCutOffBeforeTheCheck(t *testing.T) {
-	f := newFake(t)
-	f.programs = map[string]bool{"apt-get": true}
-	f.masked["sshd.socket"] = true // by an administrator
-	run := f.Run
-	f.Run = func(ctx context.Context, name string, args ...string) (string, error) {
-		out, err := run(ctx, name, args...)
-		if name == "apt-get" && args[0] == "install" {
-			panic("power")
-		}
-		return out, err
-	}
-	func() {
-		defer func() { _ = recover() }()
-		_, _, _ = f.Prepare(context.Background(), false)
-	}()
-	if !f.masked["ssh.service"] || !f.did("systemctl mask ssh.service") || !f.held() {
-		t.Fatalf("SSH would start: %v", f.calls)
-	}
-	f.Run = run
-	f.Recover(context.Background())
-	if f.masked["ssh.service"] || f.enabled["ssh.service"] || f.held() || !f.masked["sshd.socket"] {
-		t.Fatalf("not as before: %v %v", f.masked, f.enabled)
-	}
-	if _, err := os.Stat(f.path(dropin)); err == nil {
-		t.Fatal("the settings stayed")
-	}
-	n := len(f.calls)
-	f.Recover(context.Background())
-	if len(f.calls) != n {
-		t.Fatal("nothing is left to take back")
 	}
 }

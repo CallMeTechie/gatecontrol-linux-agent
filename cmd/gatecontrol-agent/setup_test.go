@@ -188,11 +188,17 @@ func TestBrowserAddress(t *testing.T) {
 }
 
 func TestUnfinished(t *testing.T) {
+	was := serviceWait
+	serviceWait = 0
+	defer func() { serviceWait = was }()
 	a, _, _ := testApp(t, "de", 0)
 	ctx := context.Background()
 	if a.unfinished(ctx) {
 		t.Error("nothing was begun")
 	}
+	cfg := &config.Agent{Server: "https://gate.example.com", Name: "x"}
+	cfg.Defaults()
+	_, _ = a.store.SaveAgent(cfg), a.store.SaveToken("x")
 	p := &config.Pending{Server: "https://gate.example.com", Name: "x", Account: "demo"}
 	if err := a.store.SavePending(p); err != nil {
 		t.Fatal(err)
@@ -244,5 +250,19 @@ func TestNothingStartsIntoAShutdown(t *testing.T) {
 	a.startService(context.Background(), "restart")
 	if len(d.calls) != 2 || d.calls[1] != "restart --job-mode=ignore-dependencies gatecontrol-agent.service" {
 		t.Errorf("%v", d.calls)
+	}
+}
+
+func TestUnfinishedElsewhere(t *testing.T) {
+	a, _, _ := testApp(t, "de", 0)
+	cfg := &config.Agent{Server: "https://other.example.com", Name: "x"}
+	cfg.Defaults()
+	_, _ = a.store.SaveAgent(cfg), a.store.SaveToken("x")
+	_ = a.store.SavePending(&config.Pending{Server: "https://gate.example.com", Name: "x", Account: "demo"})
+	if a.unfinished(context.Background()) {
+		t.Error("it was for another GateControl")
+	}
+	if p, _ := a.store.LoadPending(); p != nil {
+		t.Error("and does not come back")
 	}
 }

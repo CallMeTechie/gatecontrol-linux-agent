@@ -30,6 +30,7 @@ type pretend struct {
 }
 
 func (*pretend) Enrolled() bool   { return false }
+func (*pretend) Server() string   { return "https://gate.example.com" }
 func (*pretend) Hostname() string { return "debian-werkstatt" }
 func (*pretend) Accounts(int) []setup.Account {
 	return []setup.Account{{Name: "demo", Kind: "own", Admin: true}, {Name: setup.NewAccount, Kind: "new"}}

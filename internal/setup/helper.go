@@ -42,6 +42,7 @@ type Progress struct {
 // Machine is what the helper does to the computer. The commands of the agent do the work (cmd/gatecontrol-agent).
 type Machine interface {
 	Enrolled() bool
+	Server() string // the GateControl this computer is signed in to
 	Hostname() string
 	// Accounts the page may offer to the person with this uid (-1: not known), never root or an account of the system.
 	Accounts(uid int) []Account
@@ -555,6 +556,9 @@ func (h *Helper) share(ctx context.Context) bool {
 			break
 		}
 		h.fail("ssh", err)
+		if codeOf(err) == "other_server" {
+			return false
+		}
 		if _, ok := h.pause(ctx, 30*h.Tick); !ok {
 			return false
 		}
@@ -574,6 +578,11 @@ func (h *Helper) share(ctx context.Context) bool {
 }
 
 func (h *Helper) shareOnce(ctx context.Context, o Order) error {
+	// signed in somewhere else by hand in the meantime: what was chosen here was for this one
+	if h.Machine.Server() != o.Server {
+		h.Machine.ClearPending()
+		return &Coded{"other_server", h.Machine.Server()}
+	}
 	if o.Account == NewAccount {
 		if err := h.Machine.CreateAccount(ctx, NewAccount); err != nil {
 			return &Coded{"account_failed", err.Error()}

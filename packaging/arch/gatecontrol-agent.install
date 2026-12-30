@@ -14,7 +14,6 @@ post_upgrade() {
 }
 
 pre_remove() {
-  [ ! -e /etc/gatecontrol-agent/ssh-held.json ] || /usr/bin/gatecontrol-agent setup-helper --release >/dev/null 2>&1 || true
   systemctl disable --now gatecontrol-agent.service >/dev/null 2>&1 || true
   systemctl disable --now gatecontrol-agent-ssh.path gatecontrol-agent-ssh.service >/dev/null 2>&1 || true
   nft delete table inet gatecontrol >/dev/null 2>&1 || true

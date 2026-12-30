@@ -63,8 +63,8 @@ Good to know:
   browser says “This page is closed” and it was not your window, connect nothing and start anew. The other window is closed then.
 * Somebody who signs in directly as root is sometimes not known to the agent. Then the link works for every account of the computer; the
   console and the page say so. Give it to nobody.
-* When the power fails while SSH is being installed, SSH stays locked until you open the page again. By hand
-  `sudo gatecontrol-agent setup-helper --release` takes the lock away.
+* SSH that runs or starts with the computer keeps its settings. When it is switched on but stopped, it is only started if it takes no
+  passwords. When an administrator locked it (`systemctl mask`), it stays locked.
 
 ### In the console
 

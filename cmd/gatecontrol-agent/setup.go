@@ -154,6 +154,10 @@ func (a *app) unfinished(ctx context.Context) bool {
 		return false
 	}
 	m := &machine{app: *a}
+	if m.Server() != p.Server {
+		a.store.ClearPending() // it was for another GateControl
+		return false
+	}
 	if s, err := m.Progress(ctx); p.Shared && err == nil && s.Connected && s.Registered {
 		a.store.ClearPending() // the tunnel came by itself in the meantime
 		return false
@@ -200,13 +204,8 @@ func (a *app) setupHelper(ctx context.Context, args []string) error {
 	}
 	fs := flag.NewFlagSet("setup-helper", flag.ContinueOnError)
 	lang := fs.String("lang", "en", "de | en")
-	release := fs.Bool("release", false, "only take back what a run that was cut off left at SSH (the package goes)")
 	if err := fs.Parse(args); err != nil {
 		return fail(exitUsage, "")
-	}
-	prepare.Host().Recover(ctx)
-	if *release {
-		return nil
 	}
 	log := logx.New(a.errw, levelOf(os.Getenv("GATECONTROL_AGENT_LOG")), os.Getenv("JOURNAL_STREAM") != "")
 	self, err := os.Executable()
@@ -237,7 +236,7 @@ func (a *app) setupHelper(ctx context.Context, args []string) error {
 		return err
 	}
 	gone := make(chan struct{})
-	if a.store.Enrolled() {
+	if a.store.Enrolled() && a.unfinished(ctx) {
 		if p, err := a.store.LoadPending(); err == nil && p != nil {
 			log.Info("going on with a set-up that was cut off", "shared", p.Shared)
 			h.Resume(workCtx, p)
@@ -404,7 +403,13 @@ func (m *machine) quiet(in string, f func(a *app) error) error {
 	return &setup.Coded{Code: "failed", Detail: err.Error()}
 }
 
-func (m *machine) Enrolled() bool   { return m.app.store.Enrolled() }
+func (m *machine) Enrolled() bool { return m.app.store.Enrolled() }
+func (m *machine) Server() string {
+	if cfg, err := m.app.store.LoadAgent(); err == nil && m.Enrolled() {
+		return cfg.Server
+	}
+	return ""
+}
 func (m *machine) Hostname() string { return m.app.sys.Hostname() }
 func (m *machine) Version() string  { return version.Version }
 func (m *machine) Desktop() string  { return m.app.sys.Detect().DesktopOf("", 0).Kind }

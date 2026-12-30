@@ -34,7 +34,9 @@ type box struct {
 	block    chan struct{}
 	pending  *config.Pending
 	inEnroll func()
-	inShare  func(ctx context.Context) error
+	// signed in by hand to another GateControl
+	elsewhere bool
+	inShare   func(ctx context.Context) error
 }
 
 func (b *box) do(s string, key string) error {
@@ -45,8 +47,16 @@ func (b *box) do(s string, key string) error {
 	delete(b.errs, key)
 	return err
 }
-func (b *box) all() string      { b.mu.Lock(); defer b.mu.Unlock(); return strings.Join(b.did, " | ") }
-func (b *box) Enrolled() bool   { b.mu.Lock(); defer b.mu.Unlock(); return b.enrolled }
+func (b *box) all() string    { b.mu.Lock(); defer b.mu.Unlock(); return strings.Join(b.did, " | ") }
+func (b *box) Enrolled() bool { b.mu.Lock(); defer b.mu.Unlock(); return b.enrolled }
+func (b *box) Server() string {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	if !b.enrolled {
+		return ""
+	}
+	return "https://" + map[bool]string{true: "other", false: "gate"}[b.elsewhere] + ".example.com"
+}
 func (b *box) Hostname() string { return "debian-werkstatt" }
 func (b *box) Accounts(int) []Account {
 	return []Account{{Name: "demo", Kind: "own", Admin: true}, {Name: NewAccount, Kind: "new"}}
@@ -468,6 +478,14 @@ func TestCutOffAfterTheCode(t *testing.T) {
 	s := p.until("done", func(s State) bool { return s.Phase == PhaseDone })
 	if b.all() != "service | account gcwartung | ssh gcwartung" || s.Result.Name != "werkstatt" || !s.SignedIn || b.left() != nil {
 		t.Fatalf("%s %+v %+v", b.all(), s.Result, b.left())
+	}
+	// by hand to another GateControl in the meantime: nothing is shared there
+	b = &box{enrolled: true, elsewhere: true, pending: &config.Pending{Server: "https://gate.example.com", Name: "werkstatt", Account: "demo"}}
+	h = NewHelper(b, slog.Default(), "de", -1, time.Now())
+	h.Resume(context.Background(), b.left())
+	h.Wait()
+	if s := h.State(); b.all() != "service" || s.Problem == nil || s.Problem.Code != "other_server" || b.left() != nil {
+		t.Fatalf("%s %+v", b.all(), s.Problem)
 	}
 	// only the tunnel was missing: nothing is shared a second time
 	b = &box{enrolled: true, progress: Progress{Connected: true, Registered: true}, pending: &config.Pending{Server: "https://gate.example.com", Name: "werkstatt", Account: "demo", Shared: true}}

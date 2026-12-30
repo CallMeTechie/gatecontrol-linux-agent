@@ -1,7 +1,7 @@
 // Package prepare checks a computer and brings what remote access needs: nftables, an SSH server and tmux.
 //
-// Where nobody could sign in over SSH so far, the server goes on only when it refuses passwords for everybody, and off again
-// when signing in at GateControl does not work (SSH). These are the rules of GateControl's /agent.sh.
+// SSH that is in use stays as it is. Where nobody could sign in over SSH so far, the server goes on only when it refuses passwords for
+// everybody, and off again when signing in at GateControl does not work (ssh.go).
 package prepare
 
 import (
@@ -65,6 +65,7 @@ const (
 	SSHPasswords = "ssh_passwords"
 	SSHUnclear   = "ssh_unclear"
 	SSHStart     = "ssh_start"
+	SSHLocked    = "ssh_locked"
 )
 
 // families of packages
@@ -163,39 +164,41 @@ type Result struct {
 // installation is not cut off in the middle when ctx ends.
 func (s *System) Prepare(ctx context.Context, tmux bool) (r Result, undo func(), err error) {
 	ctx = context.WithoutCancel(ctx)
-	undo = func() {}
-	fresh := !s.sshRuns(ctx)
-	var h held
-	if fresh {
-		h, err = s.hold(ctx)
-		undo = func() { s.undo(ctx, h) }
-		if err != nil {
-			return r, undo, err
-		}
+	install := func() error {
+		var err error
+		r.OldLists, err = s.installMissing(ctx, tmux)
+		return err
 	}
-	if pkgs := s.missing(true, tmux); len(pkgs) > 0 {
-		if s.family() == deb {
-			// (an installation that was cut off, ours or another one, blocks every new one)
-			_, _ = s.Run(ctx, "dpkg", "--force-confold", "--configure", "-a")
-			if _, err := s.Run(ctx, "apt-get", "update"); err != nil {
-				r.OldLists = true
-			}
-		}
-		if out, err := s.install(ctx, pkgs); err != nil {
-			return r, undo, &Error{InstallError, strings.Join(pkgs, " ") + "\n" + tail(out, 25)}
-		}
+	if !s.sshRuns(ctx) {
+		undo, err = s.bringUpSSH(ctx, install)
+		r.FreshSSH = err == nil
+		return r, undo, err
 	}
-	if fresh {
-		if err := s.startSSH(ctx, h); err != nil {
-			return r, undo, err
-		}
-		r.FreshSSH = true
-		return r, undo, nil
+	if err := install(); err != nil {
+		return r, nothing, err
 	}
 	if set, err := s.sshdSettings(ctx); err == nil && hasPrefixLine(set, "port ") && !hasLine(set, "port 22") {
 		r.OtherSSH = true
 	}
-	return r, undo, nil
+	return r, nothing, nil
+}
+
+func (s *System) installMissing(ctx context.Context, tmux bool) (oldLists bool, err error) {
+	pkgs := s.missing(true, tmux)
+	if len(pkgs) == 0 {
+		return false, nil
+	}
+	if s.family() == deb {
+		// (an installation that was cut off, ours or another one, blocks every new one)
+		_, _ = s.Run(ctx, "dpkg", "--force-confold", "--configure", "-a")
+		if _, err := s.Run(ctx, "apt-get", "update"); err != nil {
+			oldLists = true
+		}
+	}
+	if out, err := s.install(ctx, pkgs); err != nil {
+		return oldLists, &Error{InstallError, strings.Join(pkgs, " ") + "\n" + tail(out, 25)}
+	}
+	return oldLists, nil
 }
 
 func (s *System) install(ctx context.Context, pkgs []string) (string, error) {

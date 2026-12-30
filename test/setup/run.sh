@@ -91,8 +91,9 @@ connect() { page kim post /api/connect "{\"name\":\"werkstatt\",\"account\":\"$1
 step_runs() { page kim get /api/state && grep -q "\"id\":\"$1\",\"state\":\"run\"" "$work/out"; }
 not_locked() {
   for u in ssh.service ssh.socket sshd.service; do case $(in_box systemctl is-enabled $u 2>/dev/null || true) in masked*) fail "$u is still locked" ;; esac; done
-  in_box test ! -e /etc/gatecontrol-agent/ssh-held.json || fail 'a note about SSH is left'
 }
+at_code_or_refused() { step_runs code || grep -q '"phase":"failed"' "$work/out"; }
+keys_only() { sh_box 'PATH=/usr/sbin:/usr/bin sshd -T' | grep -ix 'passwordauthentication no' >/dev/null; }
 signed_in() { in_box test -s /var/lib/gatecontrol-agent/token; }
 shared_now() { sh_box "cat ~$1/.ssh/authorized_keys" 2>/dev/null | grep '^from="10.98.0.1".*gatecontrol-agent:100001$' >/dev/null; }
 shared_for() { shared_now "$1" || fail "signed in, but $1 is not shared"; }
@@ -181,27 +182,90 @@ else ! ssh_on || fail 'SSH stayed on after a stop'; fi
 not_locked
 
 if sh_box 'command -v apt-get' >/dev/null; then
-  say 'the power fails between the installation of SSH and its check, and old settings allow passwords'
-  sh_box 'apt-get purge -y -qq openssh-server >/dev/null 2>&1; mkdir -p /etc/ssh; printf "PasswordAuthentication yes\n" >/etc/ssh/sshd_config
-    printf "DPkg::Post-Invoke { \"[ ! -x /usr/sbin/sshd ] || { touch /at-the-check; sleep 20; }\"; };\n" >/etc/apt/apt.conf.d/98test; rm -f /at-the-check'
+  say 'old settings of a removed SSH allow passwords: it is not even installed'
+  sh_box 'apt-get purge -y -qq openssh-server >/dev/null 2>&1; rm -rf /etc/ssh; mkdir -p /etc/ssh; printf "PasswordAuthentication yes\n" >/etc/ssh/sshd_config'
+  open_page; page kim open "$key"
+  connect gcwartung 1111-1111-1111-1111
+  until_ok 60 'the page says what is wrong with SSH' phase failed
+  has 'ssh_passwords'
+  ! in_box test -e /usr/sbin/sshd || fail 'installed all the same'
+  in_box test ! -e /etc/ssh/sshd_config.d/01-gatecontrol.conf || fail 'our settings stayed'
+  in_box systemctl stop gatecontrol-agent-setup.service
+
+  say 'the power fails right after the installation of SSH, before it was checked'
+  sh_box 'rm -f /etc/ssh/sshd_config /at-the-check; printf "DPkg::Post-Invoke { \"[ ! -x /usr/sbin/sshd ] || { touch /at-the-check; sleep 20; }\"; };\n" >/etc/apt/apt.conf.d/98test'
   open_page; page kim open "$key"
   connect gcwartung 1111-1111-1111-1111
   until_ok 300 'SSH is installed' in_box test -e /at-the-check
-  docker kill --signal KILL "$box" >/dev/null; docker start "$box" >/dev/null
+  docker kill --signal KILL "$box" >/dev/null; sleep 1; since=$(date +%s); docker start "$box" >/dev/null
   until_ok 90 'the computer runs' booted
-  sleep 3
-  ! ssh_on || fail 'SSH came on with passwords after the power failure'
-  sh_box 'rm /etc/apt/apt.conf.d/98test'
+  sh_box 'rm /etc/apt/apt.conf.d/98test; install -d -m 755 /run/sshd; dpkg --configure -a' >/dev/null 2>&1
+  keys_only || fail 'SSH takes passwords after the power failure'
+  not_locked
+  sh_box 'apt-get purge -y -qq openssh-server >/dev/null 2>&1; rm -rf /etc/ssh'
+fi
+
+say 'whoever relies on SSH is never locked out: every state before is the state afterwards'
+sh_box 'command -v sshd >/dev/null || PATH=/usr/sbin:$PATH command -v sshd >/dev/null || { apt-get update -q; apt-get install -y -q --no-install-recommends openssh-server || dnf install -y -q openssh-server || pacman -S --noconfirm openssh; }' >/dev/null 2>&1 || fail 'no sshd to test with'
+if sh_box 'systemctl cat ssh.service' >/dev/null 2>&1; then svc=ssh.service sock=ssh.socket; else svc=sshd.service sock=sshd.socket; fi
+sh_box 'cat /etc/ssh/sshd_config' >"$work/sshd_config" 2>/dev/null
+# what systemd starts with the computer, what runs, the settings
+ssh_state() {
+  sh_box "for u in ssh.service ssh.socket sshd.service sshd.socket; do echo \$u \$(systemctl is-enabled \$u 2>/dev/null); done
+    systemctl is-active --quiet ssh.service ssh.socket sshd.service sshd.socket && echo runs || echo off
+    cd /etc && find ssh ! -name 'ssh_host_*' -type f -exec sha256sum {} + | sort; find systemd/system -name '*ssh*' -exec ls -l --time-style=+ {} + | sort"
+}
+ssh_as() { # <state> <settings>
+  sh_box "systemctl unmask $svc $sock; systemctl disable --now $svc $sock; rm -f /etc/ssh/sshd_config.d/01-gatecontrol.conf; systemctl reset-failed; ssh-keygen -A; install -d -m 755 /run/sshd" >/dev/null 2>&1 || true
+  docker cp -q "$work/sshd_config" "$box:/etc/ssh/sshd_config"
+  [ "$2" = asis ] || sh_box "printf 'PasswordAuthentication $2\nKbdInteractiveAuthentication $2\n' >/etc/ssh/sshd_config"
+  case $1 in
+    runs) sh_box "systemctl enable --now $svc" ;;
+    stopped) sh_box "systemctl enable $svc" ;;
+    off) ;;
+    socket) sh_box "systemctl enable $sock" ;;
+    locked) sh_box "systemctl mask $svc $sock" ;;
+  esac >/dev/null 2>&1 || fail "cannot make the state $1"
+}
+has_socket=''; ! sh_box "systemctl cat $sock" >/dev/null 2>&1 || has_socket=socket
+for state in runs stopped off $has_socket locked; do
+  for set in asis no yes; do
+    ssh_as "$state" "$set"
+    ssh_state >"$work/before"
+    open_page; page kim open "$key"
+    connect gcwartung 9999-9999-9999-9999
+    until_ok 60 "$state, passwords $set: refused" phase failed
+    case $state-$set in
+      runs-* | off-asis | off-no | stopped-no) has invalid_or_expired ;;
+      off-yes | stopped-yes) has ssh_passwords ;;
+      locked-*) has ssh_locked ;;
+    esac
+    in_box systemctl stop gatecontrol-agent-setup.service
+    ssh_state >"$work/after"
+    diff "$work/before" "$work/after" || fail "$state, passwords $set: SSH is not as before"
+  done
+done
+for state in runs stopped; do
+  ssh_as "$state" yes
+  ssh_state >"$work/before"
   open_page; page kim open "$key"
-  not_locked
-  connect gcwartung 1111-1111-1111-1111
-  until_ok 300 'the page says what is wrong with SSH' phase failed
-  has 'ssh_passwords'
-  sleep 1
-  ! ssh_on || fail 'SSH is on with passwords'
-  not_locked
-  in_box systemctl stop gatecontrol-agent-setup.service
-  sh_box 'apt-get purge -y -qq openssh-server >/dev/null 2>&1; rm -f /etc/ssh/sshd_config'
+  connect gcwartung 8888-8888-8888-8888
+  # (with passwords allowed it does not start one that is stopped: then the power fails after the refusal)
+  until_ok 60 "$state: on its way" at_code_or_refused
+  docker kill --signal KILL "$box" >/dev/null; sleep 1; since=$(date +%s); docker start "$box" >/dev/null
+  until_ok 90 'the computer runs' booted
+  until_ok 20 "$state: SSH runs after the power failure" ssh_on
+  ssh_state | grep -v '^off$' >"$work/after"
+  diff <(sed 's/^off$/runs/' "$work/before") "$work/after" || fail "$state: SSH is not as before the power failure"
+  ! signed_in || in_box gatecontrol-agent unenroll >/dev/null
+done
+ssh_as off asis
+if sh_box 'command -v apt-get' >/dev/null; then
+  ssh_as runs asis
+  ssh_state >"$work/before"
+  sh_box 'dpkg --remove gatecontrol-agent && dpkg -i /package.deb' >/dev/null 2>&1 || fail 'the package does not go and come back'
+  ssh_state >"$work/after"; diff "$work/before" "$work/after" || fail 'removing the package changes SSH'
+  ssh_as off asis
 fi
 
 say 'stopped while the code is redeemed: signing in and the share are finished, then the page goes on there'

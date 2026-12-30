@@ -2,7 +2,6 @@ package prepare
 
 import (
 	"context"
-	"encoding/json"
 	"errors"
 	"io"
 	"io/fs"
@@ -15,135 +14,173 @@ import (
 	"github.com/CallMeTechie/gatecontrol-linux-agent/internal/config"
 )
 
+// The rule for everything here: what was switched on stays switched on, whatever happens — a refused code, a stop, a power failure at any
+// point. So SSH that runs is not touched, SSH that is switched on (and only stopped) keeps its settings and is at most started, and
+// one an administrator locked stays locked. Only where SSH was off or not there at all is it switched on, with keys only and
+// checked before.
+
+// the units of the distributions; on Debian and Ubuntu sshd.service is another name of ssh.service ("alias") and is left alone
 var sshUnits = []string{"ssh.socket", "ssh.service", "sshd.socket", "sshd.service"}
 
 const dropin = "/etc/ssh/sshd_config.d/01-gatecontrol.conf"
+
+const dropinText = "# GateControl (agent.sh): SSH was not running before. Keys only, no passwords.\nPasswordAuthentication no\nKbdInteractiveAuthentication no\n"
 
 func (s *System) sshRuns(ctx context.Context) bool {
 	_, err := s.Run(ctx, "systemctl", append([]string{"is-active", "--quiet"}, sshUnits...)...)
 	return err == nil
 }
 
-func (s *System) enabled(ctx context.Context, unit string) bool {
-	_, err := s.Run(ctx, "systemctl", "is-enabled", "--quiet", unit)
-	return err == nil
-}
-
-// held is what was done to SSH, also kept in heldFile until the settings were checked: after a power failure Recover takes it back.
-type held struct {
-	Before     []string `json:"before"` // units that were enabled
-	Masked     []string `json:"masked"` // locked by us (one an administrator locked stays as it is)
-	MadeDropin bool     `json:"madeDropin"`
-}
-
-const heldFile = "/etc/gatecontrol-agent/ssh-held.json"
-
-func (s *System) saveHeld(h held) error {
-	b, err := json.Marshal(h)
-	if err != nil {
-		return err
-	}
-	if err := os.MkdirAll(filepath.Dir(s.path(heldFile)), 0o750); err != nil {
-		return err
-	}
-	return config.WriteFileAtomic(s.path(heldFile), b, 0o600)
-}
-
-// Recover: an earlier run was cut off before it knew whether SSH may go on. SSH is off and locked since then; it becomes as it
-// was before.
-func (s *System) Recover(ctx context.Context) {
-	b, err := os.ReadFile(s.path(heldFile))
-	if err != nil {
-		return
-	}
-	var h held
-	if json.Unmarshal(b, &h) == nil {
-		s.undo(context.WithoutCancel(ctx), h)
-	}
-	_ = os.Remove(s.path(heldFile))
-}
-
-// hold: nobody could sign in over SSH so far. Until the settings were checked the service must not start either (the package
-// starts it), not even after a restart of the computer in the middle.
-func (s *System) hold(ctx context.Context) (held, error) {
-	var h held
+// units: what systemd says about each (enabled, disabled, masked, alias, …; "" there is none).
+func (s *System) units(ctx context.Context) map[string]string {
+	m := map[string]string{}
 	for _, u := range sshUnits {
-		out, err := s.Run(ctx, "systemctl", "is-enabled", u)
-		state := strings.TrimSpace(out)
-		if err == nil && state == "enabled" {
-			h.Before = append(h.Before, u)
-		}
-		if !strings.HasPrefix(state, "masked") {
-			h.Masked = append(h.Masked, u)
-		}
+		out, _ := s.Run(ctx, "systemctl", "is-enabled", u) // (it fails for everything that is not on)
+		m[u], _, _ = strings.Cut(strings.TrimSpace(out), "\n")
 	}
-	f := s.path(dropin)
-	_, err := os.Lstat(f)
-	h.MadeDropin = errors.Is(err, fs.ErrNotExist)
-	if err := s.saveHeld(h); err != nil {
-		return held{}, &Error{SSHStart, err.Error()}
-	}
-	for _, u := range h.Masked {
-		_, _ = s.Run(ctx, "systemctl", "mask", u)              // fails for a unit of its own in /etc
-		_, _ = s.Run(ctx, "systemctl", "mask", "--runtime", u) // and for one that is there already in /run
-	}
-	if !h.MadeDropin {
-		return h, nil
-	}
-	if err := os.MkdirAll(filepath.Dir(f), 0o755); err != nil { //nolint:gosec // like the package of the distribution
-		return h, &Error{SSHStart, err.Error()}
-	}
-	text := "# GateControl (agent.sh): SSH was not running before. Keys only, no passwords.\nPasswordAuthentication no\nKbdInteractiveAuthentication no\n"
-	if err := config.WriteFileAtomic(f, []byte(text), 0o644); err != nil {
-		return h, &Error{SSHStart, err.Error()}
-	}
-	return h, nil
+	return m
 }
 
-func (s *System) release(ctx context.Context, h held) {
-	for _, u := range h.Masked {
-		_, _ = s.Run(ctx, "systemctl", "unmask", u)
-		_, _ = s.Run(ctx, "systemctl", "unmask", "--runtime", u)
-	}
+func on(state string) bool {
+	return state == "enabled" || state == "enabled-runtime" || state == "generated" || state == "static"
 }
 
-func (s *System) undo(ctx context.Context, h held) {
-	s.release(ctx, h)
+func firstOn(m map[string]string) string {
 	for _, u := range sshUnits {
-		if slices.Contains(h.Before, u) {
-			_, _ = s.Run(ctx, "systemctl", "stop", u)
-		} else {
-			_, _ = s.Run(ctx, "systemctl", "disable", "--now", u)
+		if on(m[u]) {
+			return u
 		}
 	}
-	if h.MadeDropin {
-		_ = os.Remove(s.path(dropin))
-	}
-	_ = os.Remove(s.path(heldFile))
+	return ""
 }
 
-func (s *System) startSSH(ctx context.Context, h held) error {
+func (s *System) mainUnit() string {
+	if s.family() == deb {
+		return "ssh.service"
+	}
+	return "sshd.service"
+}
+
+func nothing() {}
+
+// bringUpSSH, where it does not run. install brings the missing packages. undo is never nil.
+func (s *System) bringUpSSH(ctx context.Context, install func() error) (undo func(), err error) {
+	before := s.units(ctx)
+	installed := s.have("sshd")
+	if unit := firstOn(before); installed && unit != "" {
+		// it starts with the computer anyway, with the settings it has
+		if err := s.keysOnly(ctx, unit); err != nil {
+			return nothing, err
+		}
+		if err := install(); err != nil {
+			return nothing, err
+		}
+		undo := func() { s.stop(ctx) }
+		if out, err := s.Run(ctx, "systemctl", "start", unit); err != nil {
+			return undo, &Error{SSHStart, tail(out, 5)}
+		}
+		return undo, nil
+	}
+	if installed && strings.HasPrefix(before[s.mainUnit()], "masked") {
+		return nothing, &Error{SSHLocked, s.mainUnit()}
+	}
+
+	made, err := s.makeDropin()
+	undo = func() {
+		for u, state := range s.units(ctx) {
+			if on(state) && !on(before[u]) {
+				_, _ = s.Run(ctx, "systemctl", "disable", u)
+			}
+		}
+		s.stop(ctx)
+		if made {
+			_ = os.Remove(s.path(dropin))
+		}
+	}
+	if err != nil {
+		return undo, err
+	}
+	if !installed {
+		// the package may start the service by itself: what an earlier installation left behind is checked before
+		if err := s.leftovers(); err != nil {
+			return undo, err
+		}
+	}
+	if err := install(); err != nil {
+		return undo, err
+	}
 	_, _ = s.Run(ctx, "ssh-keygen", "-A")
-	// a locked service shows no settings. What the package switched on goes off again until the check is through
-	s.release(ctx, h)
-	unit := "sshd.service"
-	if s.enabled(ctx, "ssh.socket") {
+	now := s.units(ctx)
+	unit := s.mainUnit()
+	if on(now["ssh.socket"]) {
 		unit = "ssh.socket"
-	} else if s.family() == deb {
-		unit = "ssh.service"
 	}
-	for _, u := range sshUnits {
-		if !slices.Contains(h.Before, u) {
-			_, _ = s.Run(ctx, "systemctl", "disable", u)
-		}
+	if strings.HasPrefix(now[unit], "masked") {
+		return undo, &Error{SSHLocked, unit}
 	}
 	if err := s.keysOnly(ctx, unit); err != nil {
-		return err
+		return undo, err
 	}
 	if out, err := s.Run(ctx, "systemctl", "enable", "--now", unit); err != nil {
-		return &Error{SSHStart, tail(out, 5)}
+		return undo, &Error{SSHStart, tail(out, 5)}
 	}
-	_ = os.Remove(s.path(heldFile))
+	return undo, nil
+}
+
+// stop SSH that did not run before. (Sessions that are open stay.)
+func (s *System) stop(ctx context.Context) {
+	for _, u := range sshUnits {
+		_, _ = s.Run(ctx, "systemctl", "stop", u)
+	}
+}
+
+// makeDropin: keys only, before sshd reads anything else. → whether the file is ours (also one of a run that was cut off).
+func (s *System) makeDropin() (bool, error) {
+	f := s.path(dropin)
+	if b, err := os.ReadFile(f); err == nil { // #nosec G304 -- a fixed path
+		return string(b) == dropinText, nil
+	}
+	if _, err := os.Lstat(f); !errors.Is(err, fs.ErrNotExist) {
+		return false, nil // something of somebody else; the check says whether it will do
+	}
+	if err := os.MkdirAll(filepath.Dir(f), 0o755); err != nil { //nolint:gosec // like the package of the distribution
+		return false, &Error{SSHStart, err.Error()}
+	}
+	if err := config.WriteFileAtomic(f, []byte(dropinText), 0o644); err != nil {
+		return false, &Error{SSHStart, err.Error()}
+	}
+	return true, nil
+}
+
+// leftovers of an earlier installation: would the sshd that comes now let somebody in with a password? Before it is there only
+// the files can be read (keysOnly asks sshd itself afterwards).
+func (s *System) leftovers() error {
+	for _, u := range sshUnits {
+		for _, f := range []string{"/etc/systemd/system/" + u, "/etc/systemd/system/" + u + ".d"} {
+			// (a link of the removed package points to nothing; one to /dev/null is a lock)
+			if fi, err := os.Stat(s.path(f)); err == nil && (fi.IsDir() || fi.Mode().IsRegular()) {
+				return &Error{SSHUnclear, f}
+			}
+		}
+	}
+	if s.optionsElsewhere() {
+		return &Error{SSHUnclear, "SSHD_OPTS / OPTIONS"}
+	}
+	main := "/etc/ssh/sshd_config"
+	r := &reading{s: s, seen: map[string]bool{}, values: map[string]string{}}
+	if _, err := os.Lstat(s.path(main)); errors.Is(err, fs.ErrNotExist) {
+		r.include("/etc/ssh/sshd_config.d/*.conf", main) // the package brings one that begins like this
+	} else {
+		r.file(main)
+	}
+	if r.why != "" {
+		return &Error{SSHUnclear, r.why}
+	}
+	for _, k := range []string{"passwordauthentication", "kbdinteractiveauthentication"} {
+		if r.values[k] != "no" {
+			return &Error{SSHPasswords, k + " " + r.values[k] + ", " + main}
+		}
+	}
 	return nil
 }
 
@@ -169,7 +206,7 @@ func hasPrefixLine(text, prefix string) bool {
 var (
 	quoted       = regexp.MustCompile(`(?m)^[^#\n]*["'\\]`)
 	matchRule    = regexp.MustCompile(`(?mi)^[ \t\r\f\v]*match([ \t\r\f\v=]|$)`)
-	includeRule  = regexp.MustCompile(`(?mi)^[ \t\r\f\v]*include[ \t\r\f\v=]+(.*)$`)
+	setting      = regexp.MustCompile(`(?m)^[ \t\r\f\v]*([A-Za-z0-9]+)[ \t\r\f\v=]+(.*)$`)
 	plainPattern = regexp.MustCompile(`^[A-Za-z0-9_./*+,:@%=-]+$`)
 	optionsSet   = regexp.MustCompile(`(?m)^[ \t\r\f\v]*(SSHD_OPTS|OPTIONS)=["']*[^"'\s]`)
 	argvOf       = regexp.MustCompile(`argv\[\]=([^;]*[^; ]) *;`)
@@ -220,14 +257,8 @@ func (s *System) keysOnly(ctx context.Context, service string) error {
 			return unclear(service + ", SSHD_OPTS / OPTIONS")
 		}
 	}
-	for _, f := range []string{"/etc/default/ssh", "/etc/sysconfig/sshd"} {
-		b, err := os.ReadFile(s.path(f)) // #nosec G304 -- fixed paths
-		if errors.Is(err, fs.ErrNotExist) {
-			continue
-		}
-		if err != nil || optionsSet.Match(b) {
-			return unclear(service + ", SSHD_OPTS / OPTIONS")
-		}
+	if s.optionsElsewhere() {
+		return unclear(service + ", SSHD_OPTS / OPTIONS")
 	}
 
 	got, err := s.sshdSettings(ctx)
@@ -244,58 +275,102 @@ func (s *System) keysOnly(ctx context.Context, service string) error {
 	return nil
 }
 
-// plainSettings follows sshd_config and its includes → "" or what cannot be judged.
-func (s *System) plainSettings() string {
-	todo, seen := []string{"/etc/ssh/sshd_config"}, map[string]bool{}
-	for len(todo) > 0 {
-		f := todo[0]
-		todo = todo[1:]
-		if strings.ContainsAny(f, " \t\r\n\f\v") {
-			return f
-		}
-		if seen[f] {
+// optionsElsewhere: the files the service takes its command line from name options.
+func (s *System) optionsElsewhere() bool {
+	for _, f := range []string{"/etc/default/ssh", "/etc/sysconfig/sshd"} {
+		b, err := os.ReadFile(s.path(f)) // #nosec G304 -- fixed paths
+		if errors.Is(err, fs.ErrNotExist) {
 			continue
 		}
-		if fi, err := os.Stat(s.path(f)); err != nil || !fi.Mode().IsRegular() {
-			if err != nil && !errors.Is(err, fs.ErrNotExist) {
-				return f
-			}
-			continue // a pattern that matches nothing
-		}
-		seen[f] = true
-		if len(seen) > 200 {
-			return f
-		}
-		b, err := readSmall(s.path(f))
-		switch {
-		case err != nil, quoted.Match(b):
-			return f
-		case matchRule.Match(b):
-			return "Match, " + f
-		}
-		for _, m := range includeRule.FindAllStringSubmatch(string(b), -1) {
-			for _, w := range strings.Fields(m[1]) {
-				// only names and * are read the same way here and there; sshd knows more ([!a], [[:alpha:]], ? for a byte)
-				if !plainPattern.MatchString(w) {
-					return "Include " + w + ", " + f
-				}
-				if !strings.HasPrefix(w, "/") {
-					w = "/etc/ssh/" + w
-				}
-				found, err := filepath.Glob(s.path(w))
-				if err != nil {
-					return f
-				}
-				for _, x := range found {
-					todo = append(todo, "/"+strings.TrimPrefix(strings.TrimPrefix(x, strings.TrimSuffix(s.Root, "/")), "/"))
-				}
-			}
+		if err != nil || optionsSet.Match(b) {
+			return true
 		}
 	}
-	if len(seen) == 0 {
+	return false
+}
+
+// plainSettings follows sshd_config and its includes → "" or what cannot be judged.
+func (s *System) plainSettings() string {
+	r := &reading{s: s, seen: map[string]bool{}, values: map[string]string{}}
+	r.file("/etc/ssh/sshd_config")
+	if r.why == "" && len(r.seen) == 0 {
 		return "/etc/ssh/sshd_config"
 	}
-	return ""
+	return r.why
+}
+
+// reading sshd_config the way sshd does: in order, an Include in its place, the first value counts.
+type reading struct {
+	s      *System
+	seen   map[string]bool
+	values map[string]string
+	why    string // what cannot be judged
+}
+
+// other names of the same setting
+var sameSetting = map[string]string{"challengeresponseauthentication": "kbdinteractiveauthentication", "skeyauthentication": "kbdinteractiveauthentication"}
+
+func (r *reading) file(f string) {
+	if r.why != "" || r.seen[f] {
+		return
+	}
+	if strings.ContainsAny(f, " \t\r\n\f\v") {
+		r.why = f
+		return
+	}
+	if fi, err := os.Stat(r.s.path(f)); err != nil || !fi.Mode().IsRegular() {
+		if err != nil && !errors.Is(err, fs.ErrNotExist) {
+			r.why = f
+		}
+		return // a pattern that matches nothing
+	}
+	r.seen[f] = true
+	b, err := readSmall(r.s.path(f))
+	switch {
+	case len(r.seen) > 200, err != nil, quoted.Match(b):
+		r.why = f
+		return
+	case matchRule.Match(b):
+		r.why = "Match, " + f
+		return
+	}
+	for _, m := range setting.FindAllStringSubmatch(string(b), -1) {
+		key := strings.ToLower(m[1])
+		if key == "include" {
+			for _, w := range strings.Fields(m[2]) {
+				r.include(w, f)
+			}
+			continue
+		}
+		if k := sameSetting[key]; k != "" {
+			key = k
+		}
+		if v := strings.Fields(strings.ToLower(m[2])); len(v) > 0 && r.values[key] == "" {
+			r.values[key] = v[0]
+		}
+	}
+}
+
+func (r *reading) include(w, in string) {
+	if r.why != "" {
+		return
+	}
+	// only names and * are read the same way here and there; sshd knows more ([!a], [[:alpha:]], ? for a byte)
+	if !plainPattern.MatchString(w) {
+		r.why = "Include " + w + ", " + in
+		return
+	}
+	if !strings.HasPrefix(w, "/") {
+		w = "/etc/ssh/" + w
+	}
+	found, err := filepath.Glob(r.s.path(w))
+	if err != nil {
+		r.why = in
+		return
+	}
+	for _, x := range found { // in the order of their names
+		r.file("/" + strings.TrimPrefix(strings.TrimPrefix(x, strings.TrimSuffix(r.s.Root, "/")), "/"))
+	}
 }
 
 func readSmall(path string) ([]byte, error) {
