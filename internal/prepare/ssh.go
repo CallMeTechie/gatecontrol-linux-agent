@@ -68,7 +68,9 @@ func (s *System) bringUpSSH(ctx context.Context, install func() error) (undo fun
 	before := s.units(ctx)
 	installed := s.have("sshd")
 	if unit := firstOn(before); installed && unit != "" {
-		// it starts with the computer anyway, with the settings it has
+		// it starts with the computer anyway, with the settings it has (one that never ran has no keys of its own yet, and sshd
+		// says nothing about its settings then)
+		_, _ = s.Run(ctx, "ssh-keygen", "-A")
 		if err := s.keysOnly(ctx, unit); err != nil {
 			return nothing, err
 		}

@@ -99,6 +99,8 @@ shared_now() { sh_box "cat ~$1/.ssh/authorized_keys" 2>/dev/null | grep '^from="
 shared_for() { shared_now "$1" || fail "signed in, but $1 is not shared"; }
 phase() { page kim get /api/state && grep -q "\"phase\":\"$1\"" "$work/out"; }
 
+for p in sshd tmux; do ! sh_box "PATH=/usr/sbin:/usr/bin command -v $p" >/dev/null || fail "$p is there already: this test would prove less"; done
+
 say 'the package alone opens nothing'
 ports >"$work/ports"
 echo "open before the installation: $(cat "$work/ports")"
@@ -216,7 +218,7 @@ ssh_state() {
     cd /etc && find ssh ! -name 'ssh_host_*' -type f -exec sha256sum {} + | sort; find systemd/system -name '*ssh*' -exec ls -l --time-style=+ {} + | sort"
 }
 ssh_as() { # <state> <settings>
-  sh_box "systemctl unmask $svc $sock; systemctl disable --now $svc $sock; rm -f /etc/ssh/sshd_config.d/01-gatecontrol.conf; systemctl reset-failed; ssh-keygen -A; install -d -m 755 /run/sshd" >/dev/null 2>&1 || true
+  sh_box "for u in $svc $sock; do systemctl unmask \$u; systemctl disable --now \$u; done; rm -f /etc/ssh/sshd_config.d/01-gatecontrol.conf; systemctl reset-failed; ssh-keygen -A; install -d -m 755 /run/sshd" >/dev/null 2>&1 || true
   docker cp -q "$work/sshd_config" "$box:/etc/ssh/sshd_config"
   [ "$2" = asis ] || sh_box "printf 'PasswordAuthentication $2\nKbdInteractiveAuthentication $2\n' >/etc/ssh/sshd_config"
   case $1 in
@@ -224,8 +226,9 @@ ssh_as() { # <state> <settings>
     stopped) sh_box "systemctl enable $svc" ;;
     off) ;;
     socket) sh_box "systemctl enable $sock" ;;
-    locked) sh_box "systemctl mask $svc $sock" ;;
+    locked) sh_box "systemctl mask $svc; systemctl mask $sock" ;;
   esac >/dev/null 2>&1 || fail "cannot make the state $1"
+  if [ "$1" = runs ]; then ssh_on; else ! ssh_on; fi || fail "SSH is not in the state $1"
 }
 has_socket=''; ! sh_box "systemctl cat $sock" >/dev/null 2>&1 || has_socket=socket
 for state in runs stopped off $has_socket locked; do

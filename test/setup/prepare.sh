@@ -24,7 +24,8 @@ case $ID in
     rm -rf /var/lib/apt/lists/* ;;
   fedora)
     cp /ca.crt /etc/pki/ca-trust/source/anchors/gate.crt && cp /extra-ca.crt /etc/pki/ca-trust/source/anchors/extra.crt && update-ca-trust
-    dnf install -y -q systemd iproute iputils kmod procps-ng curl sudo ;;
+    # (without what is only recommended: that brings an SSH server)
+    dnf install -y -q --setopt=install_weak_deps=False systemd iproute iputils kmod procps-ng curl sudo ;;
   arch)
     cp /ca.crt /etc/ca-certificates/trust-source/anchors/gate.crt && cp /extra-ca.crt /etc/ca-certificates/trust-source/anchors/extra.crt && update-ca-trust
     pacman -Syu --noconfirm --needed systemd iproute2 iputils kmod curl sudo procps-ng ;;
