@@ -10,7 +10,7 @@ Mit einem GateControl, das `/agent.sh` ausliefert, genügt eine Zeile. Der Dialo
 „Linux-Gerät mit Agent“** zeigt sie fertig mit Code an:
 
 ```
-wget -qO- https://gate.example.org/agent.sh | sh -s -- 7F3A-91C2-0B5D-E448
+wget -qO- https://gate.example.org/agent.sh | GC_CODE=7F3A-91C2-0B5D-E448 sh -s --
 ```
 
 Sie installiert, was fehlt, löst den Code ein und gibt SSH für das Konto `gcwartung` frei (ohne Passwort, ohne sudo).
