@@ -125,7 +125,8 @@ func (a *app) setupAsRoot(ctx context.Context) (*setupAnswer, error) {
 		return nil, err
 	}
 	cmd := exec.CommandContext(ctx, "systemd-run", helperUnit(self, a.lang)...) // #nosec G204 -- fixed program and arguments
-	if out, err := cmd.CombinedOutput(); err != nil {
+	// (called twice at the same moment: the other one started it, its page serves both)
+	if out, err := cmd.CombinedOutput(); err != nil && a.sys.Systemctl(ctx, "is-active", "--quiet", setupUnit+".service") != nil {
 		return nil, fail(exitDaemon, a.t("Die Einrichtungsseite startet nicht: ", "The set-up page does not start: ")+strings.TrimSpace(string(out)))
 	}
 	end := time.Now().Add(20 * time.Second)
