@@ -10,7 +10,7 @@ With a GateControl that serves `/agent.sh` one line is enough. The dialog **Remo
 agent”** shows it with the code:
 
 ```
-wget -qO- https://gate.example.org/agent.sh | sh -s -- 7F3A-91C2-0B5D-E448
+wget -qO- https://gate.example.org/agent.sh | GC_CODE=7F3A-91C2-0B5D-E448 sh -s --
 ```
 
 It installs what is missing, redeems the code and shares SSH for the account `gcwartung` (no password, no sudo). The script
