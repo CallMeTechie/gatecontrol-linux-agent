@@ -19,10 +19,12 @@ homepage: https://github.com/CallMeTechie/gatecontrol-linux-agent
 license: LicenseRef-Proprietary
 depends:
   - nftables
+# (not openssh-server: Debian and Fedora switch it on as soon as it is installed, with passwords allowed. The set-up page and
+# GateControl's /agent.sh install it when SSH is wanted, with keys only)
 recommends:
   - tmux
-  - openssh-server
 suggests:
+  - openssh-server
   - wireguard-tools
   - pkexec
 overrides:
@@ -34,6 +36,7 @@ overrides:
   rpm:
     recommends:
       - tmux
+    suggests:
       - openssh-server
 contents:
   - src: ./dist/stage/gatecontrol-agent

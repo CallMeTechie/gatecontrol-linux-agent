@@ -34,7 +34,8 @@ Releases are made automatically on every merge to `main` ([RELEASE.md](RELEASE.m
 
 The package creates the account `gatecontrol`, the directories `/etc/gatecontrol-agent` and
 `/var/lib/gatecontrol-agent`, the service `gatecontrol-agent.service` (it starts after the set-up) and the small
-root helper `gatecontrol-agent-ssh.path` (writes the SSH line, see section 3).
+root helper `gatecontrol-agent-ssh.path` (writes the SSH line, see section 3). It does not bring an SSH server. The set-up page installs
+one when it is needed, with keys only. For `share ssh` by hand you need `openssh-server` (Arch: `openssh`).
 
 ## 2. Set up
 

@@ -8,7 +8,7 @@ set -eu
 [ -s /extra-ca.crt ] || cp /ca.crt /extra-ca.crt
 if [ "${1:-}" = package ]; then
   case $ID in
-    debian | ubuntu) export DEBIAN_FRONTEND=noninteractive; apt-get update -q && apt-get install -y -q --no-install-recommends /package.deb && rm -rf /var/lib/apt/lists/* ;;
+    debian | ubuntu) export DEBIAN_FRONTEND=noninteractive; apt-get update -q && apt-get install -y -q /package.deb && rm -rf /var/lib/apt/lists/* ;;
     fedora) dnf install -y -q /package.rpm ;;
     arch) pacman -U --noconfirm /package.pkg.tar.zst ;;
   esac

@@ -34,6 +34,8 @@ Eine bestimmte Version: auf der Release-Seite die Datei mit Versionsnummer nehme
 Das Paket legt den Benutzer `gatecontrol` an, die Verzeichnisse `/etc/gatecontrol-agent` und
 `/var/lib/gatecontrol-agent`, den Dienst `gatecontrol-agent.service` (er startet erst nach der Einrichtung) und den
 kleinen Root-Helfer `gatecontrol-agent-ssh.path` (schreibt die SSH-Zeile, siehe Abschnitt 3).
+Einen SSH-Server bringt das Paket nicht mit. Die Einrichtungsseite installiert ihn bei Bedarf, nur mit Schlüsseln. Für `share ssh` von
+Hand brauchst du `openssh-server` (Arch: `openssh`).
 Eine eigene apt-Paketquelle folgt (siehe Abschnitt 9).
 
 ## 2. Einrichten

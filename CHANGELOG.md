@@ -16,6 +16,9 @@ Releases entstehen automatisch beim Merge auf `main` (`.github/workflows/release
   GateControl eine Umleitung von einer alten Adresse, melde den Rechner mit der neuen an.
 * `enroll` wartet nicht mehr bis zu zwei Minuten, wenn das System seine Netzwerkverbindung noch nicht als fertig meldet (etwa Arch mit
   zwei Netzwerkdiensten). Der Dienst startet sofort.
+* **Das Paket installiert keinen SSH-Server mehr mit.** Bisher zogen Debian, Ubuntu und Fedora `openssh-server` als Empfehlung nach und
+  schalteten ihn sofort ein, auch für Anmeldungen mit Passwort. Einrichtungsseite und `agent.sh` installieren ihn, wenn er gebraucht
+  wird, nur mit Schlüsseln. Wer `share ssh` von Hand nutzt, installiert ihn vorher selbst. Ein vorhandener bleibt, wie er ist.
 * `enroll` schreibt den Zugang zuletzt. Fällt dabei der Strom aus, bleibt keine halbe Anmeldung zurück.
 * · Set-up page in the browser: menu entry “Set up GateControl” or `sudo gatecontrol-agent setup`; only on the computer itself,
   only for the account that opened it, closed afterwards. The code and the token go only to the address that was entered, redirects are

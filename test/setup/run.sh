@@ -99,12 +99,13 @@ shared_now() { sh_box "cat ~$1/.ssh/authorized_keys" 2>/dev/null | grep '^from="
 shared_for() { shared_now "$1" || fail "signed in, but $1 is not shared"; }
 phase() { page kim get /api/state && grep -q "\"phase\":\"$1\"" "$work/out"; }
 
-for p in sshd tmux; do ! sh_box "PATH=/usr/sbin:/usr/bin command -v $p" >/dev/null || fail "$p is there already: this test would prove less"; done
+! sh_box 'PATH=/usr/sbin:/usr/bin command -v sshd' >/dev/null || fail 'sshd is there already: this test would prove less'
 
 say 'the package alone opens nothing'
 ports >"$work/ports"
 echo "open before the installation: $(cat "$work/ports")"
 in_box sh /prepare.sh package >"$work/out" 2>&1 || fail 'the package does not install'
+! sh_box 'PATH=/usr/sbin:/usr/bin command -v sshd' >/dev/null || fail 'the package brings an SSH server, with the settings of the distribution'
 no_page 'after the installation'
 [ "$(sh_box 'systemctl list-unit-files --no-legend | grep -c "^gatecontrol-agent-setup" || true')" = 0 ] || fail 'a unit of the page is installed'
 
