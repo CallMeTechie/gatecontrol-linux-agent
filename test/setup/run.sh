@@ -61,13 +61,17 @@ until_ok 90 'the computer runs' booted
 gate="gate.example.test:$port"
 
 # ── what the test asks ──
-listeners() { sh_box 'cat /proc/net/tcp /proc/net/tcp6 2>/dev/null' | awk '$4 == "0A" { print $2 }' | grep -vE ':(0016|0035)$' | grep -v '^0B00007F' || true; } # (without SSH and DNS)
+# Some systems listen by themselves (systemd-resolved: DNS, LLMNR). What was open before the package came does not count, address
+# and port have to be the same; SSH is looked at on its own (ssh_on). → "<address:port> <process>"
+ports() { sh_box 'ss -Htlnp' | awk '{ print $4, $6 }' | sort; }
+listeners() { ports | awk 'FILENAME != "-" { known[$1]; next } !($1 in known) && $1 !~ /:22$/' "$work/ports" -; }
 no_page() {
   for _ in $(seq 20); do
     [ -n "$(listeners)" ] || [ -n "$(sh_box 'systemctl list-units --all --no-legend "gatecontrol-agent-setup*"')" ] || return 0
     sleep 0.5
   done
-  listeners; fail "$1: something of the page is left"
+  echo "new open ports: $(listeners)"; sh_box 'systemctl list-units --all --no-legend "gatecontrol-agent-setup*"'
+  fail "$1: something of the page is left"
 }
 ssh_on() { in_box systemctl is-active --quiet ssh.service ssh.socket sshd.service sshd.socket 2>/dev/null; }
 open_page() { # as kim, through sudo → $url $key
@@ -82,13 +86,16 @@ connect() { page kim post /api/connect "{\"name\":\"werkstatt\",\"account\":\"$1
 phase() { page kim get /api/state && grep -q "\"phase\":\"$1\"" "$work/out"; }
 
 say 'the package alone opens nothing'
+ports >"$work/ports"
+echo "open before the installation: $(cat "$work/ports")"
+in_box sh /prepare.sh package >"$work/out" 2>&1 || fail 'the package does not install'
 no_page 'after the installation'
 [ "$(sh_box 'systemctl list-unit-files --no-legend | grep -c "^gatecontrol-agent-setup" || true')" = 0 ] || fail 'a unit of the page is installed'
 
 say 'the page: only on this computer, without rights, only for kim'
 open_page
 grep -q 'nur für dein Konto' "$work/out" || fail 'the words'
-[ "$(listeners | wc -l)" = 1 ] && listeners | grep '^0100007F:' >/dev/null || { listeners; fail 'it listens elsewhere'; }
+[ "$(listeners | wc -l)" = 1 ] && listeners | grep '^127\.0\.0\.1:' >/dev/null || { listeners; fail 'it listens elsewhere'; }
 pid=$(in_box systemctl show -p MainPID --value gatecontrol-agent-setup-web.service)
 sh_box "cat /proc/$pid/status" >"$work/out"
 [ "$(awk '/^Uid:/ { print $2 }' "$work/out")" -ne 0 ] || fail 'the web part is root'
