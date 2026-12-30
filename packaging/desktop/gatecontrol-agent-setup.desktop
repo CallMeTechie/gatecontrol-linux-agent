@@ -1,0 +1,12 @@
+[Desktop Entry]
+Type=Application
+Name=Set up GateControl
+Name[de]=GateControl einrichten
+Comment=Connect this computer to your GateControl
+Comment[de]=Diesen Rechner mit deinem GateControl verbinden
+Exec=/usr/bin/gatecontrol-agent setup
+TryExec=pkexec
+Icon=gatecontrol-agent
+Terminal=false
+Categories=Settings;Network;RemoteAccess;
+Keywords=remote;vpn;ssh;Fernzugriff;

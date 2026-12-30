@@ -1,0 +1,198 @@
+#!/usr/bin/env bash
+# The set-up page in a real, freshly installed system: the package in a container with systemd as PID 1, a stand-in for
+# GateControl and a real WireGuard hub on this machine (scripts/bootmock). page.sh sends what the browser sends; the page
+# itself is tested in test/setup/page.js.
+#
+#   sudo test/setup/run.sh <base image> <package>      e.g.  sudo test/setup/run.sh debian:13 dist/gatecontrol-agent_…_amd64.deb
+#
+# Needs root, docker, go, openssl and WireGuard in the kernel.
+#   GC_TEST_NO_WG=1    a kernel without WireGuard and a package that does not ask for it: everything up to the tunnel
+#   GC_TEST_EXTRA_CA   another CA for the containers (a proxy); GC_TEST_DOCKER_BUILD / GC_TEST_DOCKER_RUN more arguments
+# shellcheck disable=SC1010,SC2015,SC2016,SC2086 # texts for the shell in the container; lists of arguments
+set -euo pipefail
+base=$1 package=$2
+root=$(cd "$(dirname "$0")/../.." && pwd)
+work=$(mktemp -d)
+box="gc-setup-$$"
+port=$((20000 + RANDOM % 20000))
+mock=''
+
+finish() {
+  rc=$?
+  if [ "$rc" -ne 0 ]; then
+    echo "--- FAILED ($base) ---"
+    cat "$work/out" 2>/dev/null || true
+    docker exec "$box" journalctl --no-pager -n 60 -u gatecontrol-agent-setup -u gatecontrol-agent-setup-web -u gatecontrol-agent 2>/dev/null || true
+    tail -n 20 "$work/mock.log" || true
+  fi
+  docker rm -f "$box" >/dev/null 2>&1 || true
+  [ -z "$mock" ] || kill "$mock" 2>/dev/null || true
+  ip link delete gc-boothub 2>/dev/null || true
+  rm -rf "$work"
+  exit "$rc"
+}
+trap finish EXIT
+say() { printf '\n### %s\n' "$*"; }
+fail() { echo "FAIL: $*" >&2; exit 1; }
+in_box() { docker exec "$box" "$@"; }
+sh_box() { docker exec "$box" sh -c "$1"; }
+until_ok() {
+  local n=$1 what=$2; shift 2
+  for _ in $(seq "$n"); do if "$@" >/dev/null 2>&1; then echo "ok: $what"; return 0; fi; sleep 1; done
+  fail "$what"
+}
+booted() { case $(in_box systemctl is-system-running 2>/dev/null) in running | degraded) true ;; *) false ;; esac; }
+
+openssl req -x509 -newkey rsa:2048 -nodes -days 2 -subj '/CN=gate.example.test' -addext 'subjectAltName=DNS:gate.example.test' \
+  -keyout "$work/key.pem" -out "$work/cert.pem" 2>/dev/null
+(cd "$root" && go build -o "$work/bootmock" ./scripts/bootmock)
+BOOTMOCK_NO_WG=${GC_TEST_NO_WG:-} "$work/bootmock" ":$port" "$port" "$work/cert.pem" "$work/key.pem" >"$work/mock.log" 2>&1 &
+mock=$!
+until_ok 20 'the stand-in runs' grep ready "$work/mock.log"
+mkdir "$work/build"
+cp "$root"/test/setup/{Dockerfile,prepare.sh,page.sh} "$work/build/"
+: >"$work/build/extra-ca.crt"; [ -z "${GC_TEST_EXTRA_CA:-}" ] || cp "$GC_TEST_EXTRA_CA" "$work/build/extra-ca.crt"
+cp "$work/cert.pem" "$work/build/ca.crt"
+case $package in *.deb) cp "$package" "$work/build/package.deb" ;; *.rpm) cp "$package" "$work/build/package.rpm" ;; *) cp "$package" "$work/build/package.pkg.tar.zst" ;; esac
+docker build -q ${GC_TEST_DOCKER_BUILD:-} --build-arg "BASE=$base" -t "$box" "$work/build" >/dev/null
+docker run -d --name "$box" --hostname appserver --privileged --cgroupns=private --tmpfs /run --tmpfs /run/lock --tmpfs /tmp \
+  --add-host gate.example.test:host-gateway --add-host vpn.example.test:host-gateway ${GC_TEST_DOCKER_RUN:-} "$box" >/dev/null
+until_ok 90 'the computer runs' booted
+gate="gate.example.test:$port"
+
+# ── what the test asks ──
+listeners() { sh_box 'cat /proc/net/tcp /proc/net/tcp6 2>/dev/null' | awk '$4 == "0A" { print $2 }' | grep -vE ':(0016|0035)$' | grep -v '^0B00007F' || true; } # (without SSH and DNS)
+no_page() {
+  for _ in $(seq 20); do
+    [ -n "$(listeners)" ] || [ -n "$(sh_box 'systemctl list-units --all --no-legend "gatecontrol-agent-setup*"')" ] || return 0
+    sleep 0.5
+  done
+  listeners; fail "$1: something of the page is left"
+}
+ssh_on() { in_box systemctl is-active --quiet ssh.service ssh.socket sshd.service sshd.socket 2>/dev/null; }
+open_page() { # as kim, through sudo → $url $key
+  docker exec -u kim -e LANG=de_DE.UTF-8 "$box" sudo --preserve-env=LANG gatecontrol-agent setup >"$work/out" 2>&1 || fail 'setup does not start'
+  url=$(grep -o 'http://127[^#]*' "$work/out"); url=${url%/}
+  key=$(grep -o '#[0-9a-f]*' "$work/out"); key=${key#?}
+  [ -n "$url" ] && [ "${#key}" = 64 ] || fail 'no address'
+}
+page() { local who=$1; shift; docker exec -u "$who" "$box" sh /page.sh "$url" "$@" >"$work/out" 2>&1; }
+has() { grep -qF -- "$1" "$work/out" || fail "missing: $1"; }
+connect() { page kim post /api/connect "{\"name\":\"werkstatt\",\"account\":\"$1\",\"tmux\":true,\"desktop\":false,\"server\":\"$gate\",\"code\":\"$2\"}"; }
+phase() { page kim get /api/state && grep -q "\"phase\":\"$1\"" "$work/out"; }
+
+say 'the package alone opens nothing'
+no_page 'after the installation'
+[ "$(sh_box 'systemctl list-unit-files --no-legend | grep -c "^gatecontrol-agent-setup" || true')" = 0 ] || fail 'a unit of the page is installed'
+
+say 'the page: only on this computer, without rights, only for kim'
+open_page
+grep -q 'nur für dein Konto' "$work/out" || fail 'the words'
+[ "$(listeners | wc -l)" = 1 ] && listeners | grep '^0100007F:' >/dev/null || { listeners; fail 'it listens elsewhere'; }
+pid=$(in_box systemctl show -p MainPID --value gatecontrol-agent-setup-web.service)
+sh_box "cat /proc/$pid/status" >"$work/out"
+[ "$(awk '/^Uid:/ { print $2 }' "$work/out")" -ne 0 ] || fail 'the web part is root'
+grep -q '^CapEff:[[:space:]]*0*$' "$work/out" && grep -q '^CapBnd:[[:space:]]*0*$' "$work/out" && grep -q '^NoNewPrivs:[[:space:]]*1$' "$work/out" || fail 'the web part has rights'
+! page gast get / || fail 'another account of this computer reaches the page'
+page kim get / && has '<title>GateControl</title>'
+page kim get /api/state && has '"closed"'
+address=$(sh_box "hostname -i | cut -d' ' -f1")
+! in_box curl -sS -m 3 "http://$address:${url##*:}/" >/dev/null 2>&1 || fail 'the page answers on the network'
+page kim open "$key" && has '"ok":true'
+page kim get /api/info && has '{"name":"kim","kind":"own","admin":true},{"name":"gcwartung","kind":"new","admin":false}'
+page kim post /api/probe "{\"server\":\"$gate\"}" && has '"found":true'
+page kim post /api/probe '{"server":"gibtsnicht.invalid"}' && has '"code":"dns"'
+if [ -n "${GC_TEST_SECURITY:-}" ]; then in_box systemd-analyze security --no-pager gatecontrol-agent-setup-web.service | tail -n 1; fi
+
+say 'root cannot be chosen'
+connect root 1111-1111-1111-1111 && has 'account_invalid'
+
+say 'a refused code: SSH stays off'
+connect kim 9999-9999-9999-9999 && has '"phase":"working"'
+until_ok 240 'refused' phase failed
+has 'invalid_or_expired'
+sleep 1
+! ssh_on || fail 'SSH stayed on'
+in_box test ! -e /etc/ssh/sshd_config.d/01-gatecontrol.conf || fail 'the settings stayed'
+in_box test ! -e /var/lib/gatecontrol-agent/token || fail 'signed in'
+
+say 'the web part dies: nothing is left'
+in_box systemctl kill --signal=KILL gatecontrol-agent-setup-web.service
+no_page 'after the web part died'
+
+if sh_box 'command -v apt-get' >/dev/null; then
+  say 'the menu entry: polkit asks, the browser opens as kim'
+  sh_box 'export DEBIAN_FRONTEND=noninteractive; apt-get update -q; apt-get install -y -q --no-install-recommends pkexec polkitd || apt-get install -y -q --no-install-recommends policykit-1' >/dev/null 2>&1 || fail 'no polkit here'
+  sh_box 'systemctl reload dbus; systemctl restart polkit' || fail 'polkit does not start here'
+  sh_box 'printf "#!/bin/sh\necho \"\$1\" >/tmp/browser.\$(id -u)\n" >/usr/local/bin/xdg-open; chmod 755 /usr/local/bin/xdg-open'
+  menu() { docker exec -u kim -e LANG=de_DE.UTF-8 "$box" gatecontrol-agent setup >"$work/out" 2>&1; }
+  ! menu || fail 'it opened although nobody was asked' # (a container has no seat: polkit says no)
+  no_page 'declined'
+  # as if kim had typed the password: only for our action, so it also proves that the rule fits
+  sh_box 'mkdir -p /etc/polkit-1/rules.d /etc/polkit-1/localauthority/50-local.d
+    echo "polkit.addRule(function(a, s) { if (a.id == \"de.callmetechie.gatecontrol-agent.setup\" && s.user == \"kim\") return polkit.Result.YES; });" >/etc/polkit-1/rules.d/10-test.rules
+    printf "[t]\nIdentity=unix-user:kim\nAction=de.callmetechie.gatecontrol-agent.setup\nResultAny=yes\n" >/etc/polkit-1/localauthority/50-local.d/t.pkla
+    systemctl restart polkit'
+  menu || fail 'the menu entry does not work'
+  sh_box 'cat /tmp/browser.$(id -u kim)' >"$work/out" || fail 'no browser, or not as kim'
+  url=$(sed 's/#.*//; s,/$,,' "$work/out"); key=$(sed 's/.*#//' "$work/out")
+  page kim open "$key"; has '"ok":true'
+  ! page gast get / || fail 'another account reaches the page'
+  in_box systemctl stop gatecontrol-agent-setup.service
+  no_page 'after the menu entry'
+fi
+
+say 'the computer restarts while the page is open'
+open_page
+docker restart -t 20 "$box" >/dev/null
+until_ok 90 'the computer runs' booted
+no_page 'after a restart'
+
+say 'stopped in the middle'
+sh_box 'for p in tmux openssh-server openssh; do apt-get remove -y -qq $p || dnf remove -y -q $p || pacman -R --noconfirm $p; done' >/dev/null 2>&1 || true
+open_page; page kim open "$key"
+connect gcwartung 1111-1111-1111-1111
+until_ok 60 'it installs' sh_box 'pgrep -x "apt-get|dnf|dnf5|pacman|apt|http" || command -v sshd'
+in_box systemctl stop gatecontrol-agent-setup.service
+no_page 'after a stop'
+in_box test ! -e /var/lib/gatecontrol-agent/token || fail 'signed in although it was stopped'
+! ssh_on || fail 'SSH stayed on after a stop'
+for u in ssh.service ssh.socket sshd.service; do [ "$(in_box systemctl is-enabled $u 2>/dev/null || true)" != masked-runtime ] || fail "$u is still masked"; done
+
+say 'the good case'
+route=$(in_box ip route show default)
+open_page; page kim open "$key"
+connect gcwartung '1111 1111 1111 1111' && has '"phase":"working"'
+if [ -n "${GC_TEST_NO_WG:-}" ]; then
+  until_ok 300 'signed in, the tunnel does not come' phase failed
+  has '"code":"vpn"'; has '"signedIn":true'
+  # a new link while it waits goes on with the same run
+  old=$url; open_page; [ "$url" = "$old" ] || fail 'another run'
+  page kim open "$key"; phase failed || fail 'the new window does not know the run'
+  in_box systemctl stop gatecontrol-agent-setup.service
+else
+  until_ok 300 'connected' phase done
+  has '/plugins/gatecontrol-remote'
+  until_ok 30 'the tunnel stands' in_box ping -I wg-gc -c 1 -W 1 10.98.0.1
+fi
+no_page 'at the end'
+in_box systemctl is-active --quiet gatecontrol-agent.service || fail 'the service does not run'
+grep -q '"name": "werkstatt"' <(in_box cat /etc/gatecontrol-agent/agent.json) || fail 'the name got lost'
+sh_box 'cat ~gcwartung/.ssh/authorized_keys' | grep '^from="10.98.0.1".*gatecontrol-agent:100001$' >/dev/null || fail 'no key line'
+[ "$(sh_box 'getent shadow gcwartung' | cut -d: -f2)" = '*' ] || fail 'the account has a password'
+! sh_box 'id -nG gcwartung' | grep -wE 'sudo|wheel|root' >/dev/null || fail 'the account has administrator rights'
+ssh_on || fail 'SSH is off'
+sh_box 'PATH=/usr/sbin:/usr/bin sshd -T' | grep -ix 'passwordauthentication no' >/dev/null || fail 'SSH takes passwords'
+for p in nft tmux; do sh_box "PATH=/usr/sbin:/usr/bin command -v $p" >/dev/null || fail "$p is missing"; done
+[ "$(in_box ip route show default)" = "$route" ] || fail 'the default route changed'
+! in_box journalctl --no-pager | grep -E '1111.1111|9999.9999' >/dev/null || fail 'a code is in the log'
+! in_box journalctl --no-pager | grep -F "$key" >/dev/null || fail 'the key is in the log'
+
+say 'connected: there is no page any more, not after a restart either'
+docker exec -u kim "$box" sudo gatecontrol-agent setup >"$work/out"
+has "https://$gate"; ! grep -q '127.0.0.1' "$work/out" || fail 'a page'
+no_page 'connected'
+docker restart -t 20 "$box" >/dev/null
+until_ok 90 'the computer runs' booted
+no_page 'connected and restarted'
+say "ok: $base"

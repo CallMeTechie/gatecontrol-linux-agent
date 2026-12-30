@@ -73,6 +73,9 @@ jobs:
           dpkg-deb --contents "$deb" | grep -q './usr/lib/systemd/system/gatecontrol-agent.service'
           dpkg-deb --contents "$deb" | grep -q './usr/lib/systemd/system/gatecontrol-agent-ssh.path'
           dpkg-deb --contents "$deb" | grep -q './usr/lib/systemd/system/gatecontrol-agent-ssh.service'
+          for f in usr/lib/gatecontrol-agent/setup usr/share/applications/gatecontrol-agent-setup.desktop usr/share/polkit-1/actions/de.callmetechie.gatecontrol-agent.policy; do
+            dpkg-deb --contents "$deb" | grep "./$f" >/dev/null
+          done
       - uses: actions/upload-artifact@v4
         with:
           name: packages-${{ matrix.goarch }}
@@ -96,6 +99,67 @@ jobs:
           sudo systemctl daemon-reload
           systemd-analyze security gatecontrol-agent.service --no-pager || true
           systemd-analyze security gatecontrol-agent-ssh.service --no-pager || true
+
+  setup-page:
+    name: Set-up page in the browser
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+      - name: Menu entry and polkit rule
+        run: |
+          sudo apt-get update -q && sudo apt-get install -y --no-install-recommends desktop-file-utils libxml2-utils
+          desktop-file-validate packaging/desktop/gatecontrol-agent-setup.desktop
+          xmllint --noout --nonet packaging/desktop/de.callmetechie.gatecontrol-agent.policy
+          shellcheck packaging/desktop/setup test/setup/*.sh
+      - name: Playwright
+        run: |
+          mkdir "$RUNNER_TEMP/pw" && cd "$RUNNER_TEMP/pw"
+          npm install --no-save --no-audit --no-fund playwright@1.63.0
+          npx playwright install --with-deps chromium
+      - name: The page
+        run: |
+          mkdir shots
+          go build -o "$RUNNER_TEMP/setupmock" ./scripts/setupmock
+          NODE_PATH="$RUNNER_TEMP/pw/node_modules" node test/setup/page.js "$RUNNER_TEMP/setupmock" shots
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: setup-page
+          path: shots
+          retention-days: 14
+
+  setup:
+    name: Set-up on ${{ matrix.base }}
+    needs: build
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { base: 'debian:12', package: '*.deb' }
+          - { base: 'debian:13', package: '*.deb' }
+          - { base: 'ubuntu:22.04', package: '*.deb' }
+          - { base: 'ubuntu:24.04', package: '*.deb' }
+          - { base: 'fedora:43', package: '*.rpm' }
+          - { base: 'archlinux:latest', package: '*.pkg.tar.zst' }
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+      - uses: actions/download-artifact@v4
+        with: { name: packages-amd64, path: dist }
+      - run: sudo modprobe wireguard
+      - name: From the installed package to the tunnel, and every way to stop in between
+        env:
+          BASE: ${{ matrix.base }}
+          PACKAGE: ${{ matrix.package }}
+        run: sudo env "PATH=$PATH" test/setup/run.sh "$BASE" dist/$PACKAGE
 
   boot:
     name: Tunnel after a restart (systemd, real WireGuard)

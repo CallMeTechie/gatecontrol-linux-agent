@@ -11,11 +11,14 @@ import (
 	"bytes"
 	"context"
 	"crypto/sha256"
+	"crypto/tls"
+	"crypto/x509"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
+	"net"
 	"net/http"
 	"net/url"
 	"os"
@@ -175,9 +178,57 @@ func (c *Client) Enroll(ctx context.Context, code, hostname string) (*EnrollResu
 		return nil, err
 	}
 	if r.Token == "" || r.Config == "" || r.PeerID == 0 {
-		return nil, errors.New("api: the server handed no device (a token code without a peer cannot set up the agent)")
+		return nil, errNoDevice
 	}
 	return &r, nil
+}
+
+var errNoDevice = errors.New("api: the server handed no device (a token code without a peer cannot set up the agent)")
+
+// NetworkCode names why a server could not be asked: dns, cert, cert_time, no_device or unreachable.
+func NetworkCode(err error) string {
+	var d *net.DNSError
+	var inv x509.CertificateInvalidError
+	var host x509.HostnameError
+	var auth x509.UnknownAuthorityError
+	var ver *tls.CertificateVerificationError
+	switch {
+	case errors.Is(err, errNoDevice):
+		return "no_device"
+	case errors.As(err, &d) && !d.IsTimeout && !d.IsTemporary:
+		return "dns"
+	case errors.As(err, &inv) && inv.Reason == x509.Expired:
+		return "cert_time"
+	case errors.As(err, &host), errors.As(err, &auth), errors.As(err, &inv), errors.As(err, &ver):
+		return "cert"
+	}
+	return "unreachable"
+}
+
+// ErrNoGateControl: something else answers at the address.
+var ErrNoGateControl = errors.New("no_gatecontrol")
+
+// Probe asks an address whether it is GateControl, without a code or a token. It does not follow to another address.
+func Probe(ctx context.Context, server string) error {
+	c := &http.Client{Timeout: 10 * time.Second, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, server+"/health", nil)
+	if err != nil {
+		return err
+	}
+	req.Header.Set("User-Agent", version.UserAgent())
+	req.Header.Set("Accept", "application/json")
+	res, err := c.Do(req)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = res.Body.Close() }()
+	var a struct {
+		OK *bool `json:"ok"` // (false with 503: GateControl, but a part of it does not run)
+	}
+	if json.NewDecoder(io.LimitReader(res.Body, 64<<10)).Decode(&a) != nil || a.OK == nil {
+		return ErrNoGateControl
+	}
+	return nil
 }
 
 // InternalDNS of the config answer (server = the hub address).

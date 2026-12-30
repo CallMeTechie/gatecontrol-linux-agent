@@ -1,0 +1,70 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="color-scheme" content="light dark">
+<meta name="referrer" content="no-referrer">
+<title>GateControl</title>
+<link rel="icon" href="/icon.svg">
+<link rel="stylesheet" href="/page.css">
+<script src="/texts.js" defer></script>
+<script src="/page.js" defer></script>
+</head>
+<body>
+<header><span class="logo" data-icon="shield"></span><b>GateControl</b><span class="muted" data-t="head"></span></header>
+<main>
+<div class="card" id="card">
+<ol class="steps" id="steps"></ol>
+
+<section id="s-wait"><p class="muted" role="status" data-t="loading"></p></section>
+
+<section id="s-closed" hidden>
+<h1 tabindex="-1" id="closed-title"></h1>
+<p id="closed-text"></p>
+</section>
+
+<form id="s-computer" hidden novalidate>
+<h1 tabindex="-1" data-t="computer"></h1>
+<div class="problem" id="p-name" role="alert" hidden></div>
+<div><label class="label" for="name" data-t="name"></label><div class="field"><input id="name" type="text" maxlength="60" autocomplete="off" spellcheck="false"></div></div>
+<fieldset><legend class="label" data-t="account"></legend><div class="choices" id="accounts"></div></fieldset>
+<div class="switches">
+<label class="switch"><span><b data-t="tmux"></b><small data-t="tmux_sub"></small></span><input id="tmux" type="checkbox" role="switch" checked></label>
+<label class="switch"><span><b data-t="desktop"></b><small id="desktop-sub"></small></span><input id="desktop" type="checkbox" role="switch"></label>
+</div>
+<div class="buttons"><button class="main" type="submit" data-t="next"></button></div>
+</form>
+
+<form id="s-connect" hidden novalidate autocomplete="off">
+<h1 tabindex="-1" data-t="connect"></h1>
+<div class="problem" id="p-connect" role="alert" hidden></div>
+<div><label class="label" for="server" data-t="server"></label><div class="field"><span data-icon="globe"></span><input id="server" type="text" inputmode="url" maxlength="255" autocomplete="off" autocapitalize="none" spellcheck="false" placeholder="gate.example.com"><span class="found" id="found" role="status" hidden></span></div></div>
+<div><label class="label" for="code" data-t="code"></label><div class="field"><input class="mono" id="code" type="text" maxlength="40" autocomplete="off" autocapitalize="characters" spellcheck="false" placeholder="XXXX-XXXX-XXXX-XXXX" aria-describedby="code-help"></div></div>
+<div class="note" id="code-help"><span data-icon="info"></span><span data-t="code_help"></span></div>
+<div class="buttons"><button type="button" id="back" data-t="back"></button><button class="main" type="submit" data-t="go"></button></div>
+</form>
+
+<section id="s-check" hidden>
+<h1 tabindex="-1" id="check-title"></h1>
+<div id="list"></div>
+<p class="sr" role="status" id="live"></p>
+<div class="problem" id="p-check" role="alert" hidden></div>
+<p class="muted" id="stays" hidden data-t="stays"></p>
+<div class="note" id="route"><span data-icon="info"></span><span data-t="route"></span></div>
+<div class="buttons" id="check-buttons" hidden><button type="button" id="copy"><span data-icon="copy"></span><span id="copy-text"></span></button><button type="button" id="edit" data-t="edit"></button><button class="main" type="button" id="again"><span data-icon="again"></span><span data-t="again"></span></button></div>
+<textarea id="details" readonly rows="8" hidden></textarea>
+</section>
+
+<section id="s-done" hidden>
+<div class="end"><span class="big" data-icon="check"></span><div><h1 tabindex="-1" data-t="done"></h1><p class="muted" data-t="done_sub"></p></div></div>
+<dl id="result"></dl>
+<div id="notes"></div>
+<a class="button main" id="link" target="_blank" rel="noopener noreferrer"><span data-icon="link"></span><span data-t="open"></span></a>
+<div class="note"><span data-icon="lock"></span><span data-t="closes"></span></div>
+</section>
+</div>
+<noscript><p>This page needs JavaScript. · Diese Seite braucht JavaScript.</p></noscript>
+</main>
+</body>
+</html>

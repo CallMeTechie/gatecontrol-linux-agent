@@ -235,7 +235,7 @@ func (a *app) enroll(ctx context.Context, args []string) error {
 	res, err := c.Enroll(ectx, code, host)
 	if err != nil {
 		if api.CodeOf(err) == "" {
-			return fail(exitNetwork, a.t("Server nicht erreichbar: ", "Server not reachable: ")+err.Error())
+			return &exitError{exitNetwork, a.t("Server nicht erreichbar: ", "Server not reachable: ") + err.Error(), api.NetworkCode(err)}
 		}
 		return a.explain(err)
 	}

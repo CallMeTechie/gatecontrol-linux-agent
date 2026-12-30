@@ -25,6 +25,6 @@ if [ ! -d /run/systemd/system ] && command -v systemctl >/dev/null 2>&1; then
   systemctl enable gatecontrol-agent-ssh.path >/dev/null 2>&1 || true
 fi
 if [ ! -s /var/lib/gatecontrol-agent/token ]; then
-  echo "gatecontrol-agent: set up with  sudo gatecontrol-agent enroll https://<server> <code>"
+  echo "gatecontrol-agent: connect this computer with the menu entry \"Set up GateControl\" or  sudo gatecontrol-agent setup"
 fi
 exit 0

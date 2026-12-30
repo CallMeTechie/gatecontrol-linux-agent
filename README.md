@@ -43,6 +43,11 @@ curl -LO https://github.com/CallMeTechie/gatecontrol-linux-agent/releases/latest
 
 Prüfen · verify: `SHA256SUMS` von der Release-Seite laden, dann `sha256sum -c --ignore-missing SHA256SUMS`.
 
+## Einrichten im Browser · Set up in the browser
+
+Mit Bildschirm: Paket installieren, im Menü **„GateControl einrichten“** öffnen, Adresse und Code eingeben, fertig. Ohne Menüeintrag:
+`sudo gatecontrol-agent setup`. · With a screen: install the package, open **“Set up GateControl”** in the menu, enter address and code.
+
 ## Schnellstart (DE)
 
 ```sh
@@ -88,6 +93,10 @@ More: [docs/HANDBOOK.md](docs/HANDBOOK.md).
   (`sudo gatecontrol-agent ssh allow <konto>`), nie root, nur `ssh-ed25519`, höchstens zwei Schlüssel, Absender im VPN.
   Kein sudoers-Eintrag, kein Fernbefehl. · The service only writes a wish; a small root helper (path unit, no network)
   checks it strictly and writes GateControl's line for a locally released account, never root.
+* Die Einrichtungsseite (`setup`) läuft nur, solange sie jemand geöffnet hat: der Webteil als eigene systemd-Einheit mit
+  `DynamicUser`, ohne Rechte und ohne Netz außer `127.0.0.1`, der Root-Teil daneben kennt nur wenige feste Aufträge und prüft
+  alles selbst. Einmaliger Schlüssel, nur das Konto, das sie geöffnet hat, Prüfung von `Host` und `Origin`, strenge CSP.
+  · The set-up page runs only while somebody has it open: a web part without rights and a root part with a few fixed orders.
 * Token nur in `/var/lib/gatecontrol-agent/token` (0600); im Journal stehen nie Token, Schlüssel oder Codes.
 * GateControls SSH-Schlüssel gilt nur vom Server aus (`from="<Hub>",no-agent-forwarding,no-X11-forwarding,no-port-forwarding,no-user-rc`),
   der Host-Schlüssel wird beim Anmelden angeheftet. Wechselt GateControl seinen Schlüssel, trägt der Agent den neuen

@@ -1,5 +1,6 @@
 // Command gatecontrol-agent is the Linux agent of GateControl's "Fernzugriff":
 //
+//	sudo gatecontrol-agent setup
 //	sudo gatecontrol-agent enroll https://gate.example.org 7F3A-91C2-0B5D-E448
 //	sudo gatecontrol-agent share ssh --as pi --tmux
 //	sudo gatecontrol-agent ssh allow <account> | disallow <account> | account create [<account>] [--sudo]
@@ -39,13 +40,14 @@ const (
 )
 
 type exitError struct {
-	code int
-	msg  string
+	code   int
+	msg    string
+	reason string // code of the server or the service, for the set-up page
 }
 
 func (e *exitError) Error() string { return e.msg }
 
-func fail(code int, msg string) error { return &exitError{code, msg} }
+func fail(code int, msg string) error { return &exitError{code: code, msg: msg} }
 
 // app holds what the commands share (tests replace it).
 type app struct {
@@ -103,6 +105,7 @@ func (a *app) t(de, en string) string {
 func (a *app) usage() string {
 	return a.t(`gatecontrol-agent – GateControl-Fernzugriff für Linux
 
+  sudo gatecontrol-agent setup                        (Einrichtungsseite im Browser dieses Rechners)
   sudo gatecontrol-agent enroll <server> <code> [--name NAME] [--wg netlink|wg-quick]
   sudo gatecontrol-agent enroll <server> --code-stdin (Code von der Standardeingabe, nicht in der Prozessliste)
   sudo gatecontrol-agent share ssh --as KONTO [--tmux] [--install-tmux] | share ssh off
@@ -117,6 +120,7 @@ func (a *app) usage() string {
        gatecontrol-agent run | version | apply-ssh   (Dienst, Version, Root-Helfer für SSH)`,
 		`gatecontrol-agent – GateControl remote access for Linux
 
+  sudo gatecontrol-agent setup                        (set-up page in the browser of this computer)
   sudo gatecontrol-agent enroll <server> <code> [--name NAME] [--wg netlink|wg-quick]
   sudo gatecontrol-agent enroll <server> --code-stdin (code from standard input, not in the process list)
   sudo gatecontrol-agent share ssh --as ACCOUNT [--tmux] [--install-tmux] | share ssh off
@@ -162,6 +166,12 @@ func (a *app) main(ctx context.Context, args []string) error {
 		return a.wgSync(ctx)
 	case "run":
 		return a.run(ctx)
+	case "setup":
+		return a.setup(ctx, rest)
+	case "setup-helper":
+		return a.setupHelper(ctx, rest)
+	case "setup-web":
+		return a.setupWeb(ctx)
 	case "version", "--version", "-v":
 		fmt.Fprintln(a.out, "gatecontrol-agent", version.Version)
 		return nil
@@ -246,11 +256,11 @@ func (a *app) explain(err error) error {
 		case "not_root":
 			c = exitUsage
 		}
-		return fail(c, a.t(t[0], t[1])+" ("+code+")")
+		return &exitError{c, a.t(t[0], t[1]) + " (" + code + ")", code}
 	}
 	var e *api.Error
 	if errors.As(err, &e) {
-		return fail(exitRejected, a.t("Vom Server abgelehnt: ", "Refused by the server: ")+e.Error())
+		return &exitError{exitRejected, a.t("Vom Server abgelehnt: ", "Refused by the server: ") + e.Error(), code}
 	}
 	return fail(exitRejected, err.Error())
 }

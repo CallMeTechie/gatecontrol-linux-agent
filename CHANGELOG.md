@@ -4,6 +4,16 @@ Releases entstehen automatisch beim Merge auf `main` (`.github/workflows/release
 `[Unreleased]` wird dabei zur Version. · Releases are made automatically on a merge to `main`; the
 `[Unreleased]` section then becomes the version.
 
+## [Unreleased]
+
+* **Einrichtungsseite im Browser.** Nach der Installation des Pakets verbindet der Menüeintrag „GateControl einrichten“ (oder
+  `sudo gatecontrol-agent setup`) den Rechner in vier Schritten: Name und Konto wählen, Adresse und Code aus GateControl eingeben,
+  zusehen, fertig. Fehlende Programme installiert sie selbst. Klappt etwas nicht, steht da, woran es liegt und was hilft.
+* Die Seite öffnet sich nie von selbst, ist nur auf dem Rechner selbst erreichbar, nur für das Konto, das sie geöffnet hat, und
+  schließt sich danach, spätestens nach 30 Minuten. Es kommt kein Dienst dazu.
+* · Set-up page in the browser: menu entry “Set up GateControl” or `sudo gatecontrol-agent setup`; only on the computer itself,
+  only for the account that opened it, closed afterwards.
+
 ## [1.2.0] — 2026-12-29
 
 * `enroll <server> --code-stdin` liest den Code von der Standardeingabe. So steht er nicht in der Prozessliste.

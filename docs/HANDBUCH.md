@@ -38,6 +38,27 @@ Eine eigene apt-Paketquelle folgt (siehe Abschnitt 9).
 
 ## 2. Einrichten
 
+### Im Browser
+
+Auf einem Rechner mit Bildschirm brauchst du keine Konsole: Öffne im Menü **„GateControl einrichten“** und gib das Passwort eines
+Administrators ein. Der Browser öffnet die Einrichtungsseite. (Fehlt der Menüeintrag, fehlt das Programm `pkexec`. Dann hilft
+`sudo gatecontrol-agent setup`, der Befehl zeigt die Adresse für den Browser an.)
+
+1. **Dieser Rechner:** Name, Konto für das Terminal (dein eigenes oder ein neues, `gcwartung`, ohne Administratorrechte; nie root),
+   „Sitzungen laufen weiter“ (tmux) und, wenn es einen Desktop-Server gibt, „Desktop freigeben“.
+2. **Bestätigen:** die Adresse, unter der du GateControl im Browser öffnest, und der Code aus **Fernzugriff › Gerät hinzufügen ›
+   „Linux-Gerät mit Agent“**.
+3. **Prüfen:** Die Seite installiert, was fehlt, löst den Code ein und wartet auf das VPN. Hakt es, steht da, woran es liegt.
+   „Angaben kopieren“ nimmt die Einzelheiten mit, ohne Code und Schlüssel.
+4. **Fertig:** weiter in GateControl. Ob Berechtigte ohne Code verbinden dürfen, hast du dort beim Erzeugen des Codes gewählt.
+
+Die Seite öffnet sich nie von selbst und ist nur auf diesem Rechner erreichbar (`127.0.0.1`, jedes Mal ein anderer Port), nur für
+das Konto, das sie geöffnet hat, und nur in einem Browser. Sie schließt sich danach, spätestens nach 30 Minuten oder mit einem
+Neustart. Den Dienst verändert sie nicht. Lief bisher kein SSH, geht es nur mit Schlüsseln an; lassen seine Einstellungen Passwörter
+zu, bleibt es aus. Wird der Code nicht angenommen, ist SSH danach wieder aus.
+
+### In der Konsole
+
 1. Im Portal unter **Meine Geräte › Gerät hinzufügen** einen Code erzeugen (oder vom Admin geben lassen).
    Der Code gilt 10 Minuten und nur einmal.
 2. Auf dem Linux-Rechner:

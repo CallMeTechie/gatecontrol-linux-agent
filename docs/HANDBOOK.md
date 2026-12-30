@@ -38,6 +38,27 @@ root helper `gatecontrol-agent-ssh.path` (writes the SSH line, see section 3).
 
 ## 2. Set up
 
+### In the browser
+
+On a computer with a screen you need no console: open **“Set up GateControl”** in the menu and enter the password of an administrator.
+The browser opens the set-up page. (No such entry: the program `pkexec` is missing. Then `sudo gatecontrol-agent setup` prints the
+address for the browser.)
+
+1. **This computer:** name, account for the terminal (your own or a new one, `gcwartung`, without administrator rights; never root),
+   “Sessions keep running” (tmux) and, when there is a desktop server, “Share the desktop”.
+2. **Confirm:** the address you open GateControl with in the browser, and the code from **Remote access › Add device › “Linux device
+   with agent”**.
+3. **Check:** the page installs what is missing, redeems the code and waits for the VPN. When it gets stuck it says why. “Copy
+   details” takes the particulars along, without code and keys.
+4. **Done:** go on in GateControl. Whether permitted people connect without a code was your choice there when you created the code.
+
+The page never opens by itself. It can be reached only on this computer (`127.0.0.1`, another port every time), only by the account that
+opened it and only in one browser. It closes afterwards, at the latest after 30 minutes or with a restart. It does not change the
+service. Where SSH was off it goes on with keys only; when its settings allow passwords it stays off. When the code is refused SSH is
+off again.
+
+### In the console
+
 1. In the portal under **My devices › Add device** create a code (or get one from an administrator). It is valid
    for 10 minutes and only once.
 2. On the Linux computer: `sudo gatecontrol-agent enroll https://gate.example.org 7F3A-91C2-0B5D-E448`

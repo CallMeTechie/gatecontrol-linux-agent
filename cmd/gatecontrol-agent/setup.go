@@ -1,0 +1,491 @@
+package main
+
+import (
+	"bufio"
+	"bytes"
+	"context"
+	"encoding/json"
+	"errors"
+	"flag"
+	"fmt"
+	"io"
+	"os"
+	"os/exec"
+	"os/user"
+	"path/filepath"
+	"slices"
+	"strconv"
+	"strings"
+	"syscall"
+	"time"
+
+	"github.com/CallMeTechie/gatecontrol-linux-agent/internal/agent"
+	"github.com/CallMeTechie/gatecontrol-linux-agent/internal/api"
+	"github.com/CallMeTechie/gatecontrol-linux-agent/internal/ctl"
+	"github.com/CallMeTechie/gatecontrol-linux-agent/internal/logx"
+	"github.com/CallMeTechie/gatecontrol-linux-agent/internal/prepare"
+	"github.com/CallMeTechie/gatecontrol-linux-agent/internal/setup"
+	"github.com/CallMeTechie/gatecontrol-linux-agent/internal/sshkeys"
+	"github.com/CallMeTechie/gatecontrol-linux-agent/internal/version"
+)
+
+// The set-up page: three commands.
+//
+//	setup          what a person calls. As root: starts the helper (a unit of systemd made for this one run) and tells the
+//	               address. Without root (the menu entry): asks polkit, then opens the browser of the person.
+//	setup-helper   the root part, starts the web part as a second unit without rights
+//	setup-web      the web part
+const (
+	setupUnit    = "gatecontrol-agent-setup"
+	setupWrapper = "/usr/lib/gatecontrol-agent/setup" // #nosec G101 -- a path, the one the polkit rule names
+	setupRun     = "/run/gatecontrol-agent-setup"     // root only, gone with the unit
+)
+
+func setupSocket() string { return filepath.Join(setupRun, "setup.sock") }
+
+// setupAnswer of `setup --json` and of the helper.
+type setupAnswer struct {
+	URL       string `json:"url,omitempty"`       // the page
+	Connected string `json:"connected,omitempty"` // connected already, with this GateControl
+	Until     string `json:"until,omitempty"`
+}
+
+type linkArgs struct {
+	UID  int    `json:"uid"`
+	Lang string `json:"lang"`
+}
+
+func (a *app) setup(ctx context.Context, args []string) error {
+	fs := flag.NewFlagSet("setup", flag.ContinueOnError)
+	fs.SetOutput(a.errw)
+	asJSON := fs.Bool("json", false, "for the menu entry")
+	lang := fs.String("lang", a.lang, "de | en")
+	if err := fs.Parse(args); err != nil || fs.NArg() > 0 {
+		return fail(exitUsage, "sudo gatecontrol-agent setup")
+	}
+	if *lang == "de" || *lang == "en" {
+		a.lang = *lang
+	}
+	if a.uid != 0 {
+		return a.setupAsPerson(ctx)
+	}
+	r, err := a.setupAsRoot(ctx)
+	if err != nil {
+		return err
+	}
+	if *asJSON {
+		return json.NewEncoder(a.out).Encode(r)
+	}
+	if r.Connected != "" {
+		fmt.Fprintln(a.out, a.t("Dieser Rechner ist schon verbunden: "+r.Connected, "This computer is connected already: "+r.Connected))
+		return nil
+	}
+	fmt.Fprintln(a.out, a.t("Öffne diese Adresse im Browser auf diesem Rechner:", "Open this address in the browser of this computer:"))
+	fmt.Fprintln(a.out, "\n  "+r.URL+"\n")
+	fmt.Fprintln(a.out, a.t("Sie gilt einmal, nur für dein Konto und bis "+r.Until+" Uhr. Von anderen Geräten ist sie nicht erreichbar.",
+		"It works once, only for your account and until "+r.Until+". Other devices cannot reach it."))
+	return nil
+}
+
+// person who called: polkit and sudo name it, else the account that signed in (su -). -1: not known.
+func callingUID(getenv func(string) string, loginuid string) int {
+	for _, k := range []string{"PKEXEC_UID", "SUDO_UID"} {
+		if n, err := strconv.ParseUint(getenv(k), 10, 31); err == nil {
+			return int(n)
+		}
+	}
+	if b, err := os.ReadFile(loginuid); err == nil { // #nosec G304 -- /proc/self/loginuid
+		if n, err := strconv.ParseUint(strings.TrimSpace(string(b)), 10, 31); err == nil {
+			return int(n)
+		}
+	}
+	return -1
+}
+
+func (a *app) setupAsRoot(ctx context.Context) (*setupAnswer, error) {
+	if _, err := a.store.LoadToken(); err == nil {
+		r := &setupAnswer{Connected: "GateControl"}
+		if cfg, err := a.store.LoadAgent(); err == nil {
+			r.Connected = cfg.Server
+		}
+		// the page of the run that connected it may still be open: then it goes on there
+		if cur, err := a.setupLink(ctx); err == nil && cur.URL != "" {
+			return cur, nil
+		}
+		return r, nil
+	}
+	if r, err := a.setupLink(ctx); err == nil {
+		return r, nil
+	}
+	if fi, err := os.Stat("/run/systemd/system"); err != nil || !fi.IsDir() {
+		return nil, fail(exitUsage, a.t("Hier läuft kein systemd. Der Agent braucht es.", "systemd is not running here. The agent needs it."))
+	}
+	self, err := os.Executable()
+	if err != nil {
+		return nil, err
+	}
+	cmd := exec.CommandContext(ctx, "systemd-run", helperUnit(self, a.lang)...) // #nosec G204 -- fixed program and arguments
+	if out, err := cmd.CombinedOutput(); err != nil {
+		return nil, fail(exitDaemon, a.t("Die Einrichtungsseite startet nicht: ", "The set-up page does not start: ")+strings.TrimSpace(string(out)))
+	}
+	end := time.Now().Add(20 * time.Second)
+	for {
+		r, err := a.setupLink(ctx)
+		if err == nil {
+			return r, nil
+		}
+		if ctx.Err() != nil || time.Now().After(end) {
+			return nil, fail(exitDaemon, a.t("Die Einrichtungsseite startet nicht (journalctl -u "+setupUnit+").", "The set-up page does not start (journalctl -u "+setupUnit+")."))
+		}
+		time.Sleep(200 * time.Millisecond)
+	}
+}
+
+func (a *app) setupLink(ctx context.Context) (*setupAnswer, error) {
+	var r setupAnswer
+	err := ctl.Call(ctx, setupSocket(), "link", linkArgs{UID: callingUID(os.Getenv, "/proc/self/loginuid"), Lang: a.lang}, &r)
+	return &r, err
+}
+
+// helperUnit: root, because it installs packages and creates an account. It exists only for this run and does not start with
+// the computer. (A longer time than the page has: an installation that began is finished.)
+func helperUnit(self, lang string) []string {
+	return []string{"--quiet", "--collect", "--unit=" + setupUnit, "--description=GateControl agent: set-up page (root helper)",
+		"--property=RuntimeMaxSec=1h", "--property=KillMode=mixed", "--property=TimeoutStopSec=2min", "--property=UMask=0022",
+		"--property=RuntimeDirectory=" + filepath.Base(setupRun), "--property=RuntimeDirectoryMode=0700",
+		"--", self, "setup-helper", "--lang", lang}
+}
+
+// webUnit: an account that exists only while the page is open, without any rights, that reaches nothing but 127.0.0.1.
+func webUnit(self string) []string {
+	args := []string{"--quiet", "--collect", "--wait", "--pipe", "--unit=" + setupUnit + "-web", "--description=GateControl agent: set-up page"}
+	for _, p := range []string{
+		"BindsTo=" + setupUnit + ".service", fmt.Sprintf("RuntimeMaxSec=%d", int(setup.Lifetime.Seconds())), "TimeoutStopSec=5s",
+		"DynamicUser=yes", "NoNewPrivileges=yes", "CapabilityBoundingSet=", "UMask=0077", "LimitCORE=0", "MemoryMax=256M", "TasksMax=64",
+		"ProtectSystem=strict", "ProtectHome=yes", "PrivateTmp=yes", "PrivateDevices=yes", "ProtectKernelModules=yes", "ProtectKernelTunables=yes", "ProtectKernelLogs=yes",
+		"ProtectControlGroups=yes", "ProtectClock=yes", "ProtectHostname=yes", "ProtectProc=invisible", "InaccessiblePaths=-/etc/gatecontrol-agent -/var/lib/gatecontrol-agent -/run/gatecontrol-agent",
+		"RestrictAddressFamilies=AF_INET", "IPAddressDeny=any", "IPAddressAllow=127.0.0.0/8",
+		"LockPersonality=yes", "MemoryDenyWriteExecute=yes", "RestrictRealtime=yes", "RestrictSUIDSGID=yes", "RestrictNamespaces=yes",
+		"SystemCallArchitectures=native", "SystemCallFilter=@system-service", "SystemCallFilter=~@privileged @resources",
+	} {
+		args = append(args, "--property="+p)
+	}
+	return append(args, "--", self, "setup-web")
+}
+
+func (a *app) setupHelper(ctx context.Context, args []string) error {
+	if err := a.needRoot(); err != nil {
+		return err
+	}
+	fs := flag.NewFlagSet("setup-helper", flag.ContinueOnError)
+	lang := fs.String("lang", "en", "de | en")
+	if err := fs.Parse(args); err != nil {
+		return fail(exitUsage, "")
+	}
+	log := logx.New(a.errw, levelOf(os.Getenv("GATECONTROL_AGENT_LOG")), os.Getenv("JOURNAL_STREAM") != "")
+	self, err := os.Executable()
+	if err != nil {
+		return err
+	}
+	until := time.Now().Add(setup.Lifetime)
+	h := setup.NewHelper(&machine{app: *a, sys: prepare.Host()}, log, *lang, -1, until)
+
+	// the web part ends with its input. The work at the computer ends at a good place (Settled), not in the middle.
+	webCtx, stopWeb := context.WithCancel(ctx)
+	defer stopWeb()
+	workCtx, stopWork := context.WithCancel(ctx)
+	defer stopWork()
+	cmd := exec.CommandContext(webCtx, "systemd-run", webUnit(self)...) // #nosec G204 -- fixed program and arguments
+	cmd.Cancel = func() error { return cmd.Process.Signal(syscall.SIGTERM) }
+	cmd.WaitDelay = 5 * time.Second
+	in, err := cmd.StdinPipe()
+	if err != nil {
+		return err
+	}
+	out, err := cmd.StdoutPipe()
+	if err != nil {
+		return err
+	}
+	cmd.Stderr = a.errw
+	if err := cmd.Start(); err != nil {
+		return err
+	}
+	gone := make(chan struct{})
+	go func() { h.Serve(workCtx, out, in); close(gone) }()
+
+	ctlCtx, stopCtl := context.WithCancel(ctx)
+	defer stopCtl()
+	go func() {
+		err := ctl.Serve(ctlCtx, setupSocket(), func(ctx context.Context, req ctl.Request, root bool) (any, error) {
+			var l linkArgs
+			if !root || req.Op != "link" || json.Unmarshal(req.Args, &l) != nil {
+				return nil, errors.New("unknown")
+			}
+			ctx, cancel := context.WithTimeout(ctx, 15*time.Second)
+			defer cancel()
+			u, err := h.Link(ctx, l.UID, l.Lang)
+			return setupAnswer{URL: u, Until: until.Format("15:04")}, err
+		})
+		if err != nil {
+			log.Error("set-up socket", "err", err)
+			stopWeb()
+		}
+	}()
+	log.Info("set-up page open", "until", until.Format(time.RFC3339))
+
+	done := time.NewTicker(time.Second)
+	defer done.Stop()
+	var since time.Time
+wait:
+	for {
+		select {
+		case <-gone:
+			break wait
+		case <-h.Seen():
+			break wait
+		case <-ctx.Done():
+			break wait
+		case <-done.C:
+			// connected, but the browser was closed: nobody fetches the end
+			if h.Done() {
+				if since.IsZero() {
+					since = time.Now()
+				} else if time.Since(since) > time.Minute {
+					break wait
+				}
+			}
+		}
+	}
+	stopCtl()
+	_ = in.Close() // the web part ends, and with it the port
+	for !h.Settled() && ctx.Err() == nil {
+		time.Sleep(200 * time.Millisecond)
+	}
+	stopWork()
+	h.Wait()
+	_ = cmd.Wait()
+	log.Info("set-up page closed", "connected", h.Done())
+	return nil
+}
+
+func (a *app) setupWeb(ctx context.Context) error {
+	if a.uid == 0 {
+		return fail(exitUsage, "setup-web runs without rights, started by setup")
+	}
+	log := logx.New(a.errw, levelOf(os.Getenv("GATECONTROL_AGENT_LOG")), false)
+	return setup.ServeWeb(ctx, a.in, a.out, log)
+}
+
+// ── the menu entry ──
+
+// setupAsPerson asks for administrator rights with a window (polkit) and opens the browser with the rights of the person.
+func (a *app) setupAsPerson(ctx context.Context) error {
+	needSudo := fail(exitUsage, a.t("Dafür braucht es root: sudo gatecontrol-agent setup", "This needs root: sudo gatecontrol-agent setup"))
+	if _, err := os.Stat(setupWrapper); err != nil || !have("pkexec") {
+		return needSudo
+	}
+	cmd := exec.CommandContext(ctx, "pkexec", setupWrapper, "--json", "--lang", a.lang) // #nosec G204 -- fixed program and arguments
+	cmd.Stderr = a.errw
+	out, err := cmd.Output()
+	var x *exec.ExitError
+	if errors.As(err, &x) && (x.ExitCode() == 126 || x.ExitCode() == 127) {
+		return needSudo // declined, or nobody who asks
+	}
+	if err != nil {
+		return a.tell(ctx, a.t("Die Einrichtungsseite startet nicht. Versuche es in der Konsole: sudo gatecontrol-agent setup", "The set-up page does not start. Try it in the console: sudo gatecontrol-agent setup"))
+	}
+	var r setupAnswer
+	if err := json.Unmarshal(out, &r); err != nil {
+		return err
+	}
+	page := r.URL
+	if page == "" {
+		page = r.Connected + setup.PluginPage // connected already: there is nothing to set up here any more
+	}
+	if !strings.HasPrefix(page, "http://127.0.0.1:") && !strings.HasPrefix(page, "https://") {
+		return fail(exitUsage, "")
+	}
+	for _, b := range [][]string{{"xdg-open"}, {"gio", "open"}, {"x-www-browser"}} {
+		if !have(b[0]) {
+			continue
+		}
+		if err := exec.CommandContext(ctx, b[0], append(b[1:], page)...).Run(); err == nil { // #nosec G204 -- fixed programs, the page of the helper
+			return nil
+		}
+	}
+	fmt.Fprintln(a.out, page)
+	return a.tell(ctx, a.t("Es wurde kein Browser gefunden.", "No browser was found."))
+}
+
+// tell a person who started it from the menu and sees no console.
+func (a *app) tell(ctx context.Context, text string) error {
+	if have("notify-send") {
+		_ = exec.CommandContext(ctx, "notify-send", "--icon=gatecontrol-agent", "GateControl", text).Run() // #nosec G204 -- fixed program, own text
+	}
+	return fail(exitDaemon, text)
+}
+
+// ── what the helper does, with the commands of the agent ──
+
+type machine struct {
+	app app
+	sys *prepare.System
+}
+
+// quiet: a command of the agent without its output; in is its standard input. The reason of a problem becomes the code.
+func (m *machine) quiet(in string, f func(a *app) error) error {
+	a := m.app
+	var out bytes.Buffer
+	a.in, a.out, a.errw, a.lang = strings.NewReader(in), io.Discard, &out, "en"
+	err := f(&a)
+	if err == nil {
+		return nil
+	}
+	var e *exitError
+	if errors.As(err, &e) {
+		c := &setup.Coded{Code: e.reason, Detail: strings.TrimSpace(out.String() + "\n" + e.msg)}
+		if c.Code == "" {
+			c.Code = "failed"
+		}
+		return c
+	}
+	return &setup.Coded{Code: "failed", Detail: err.Error()}
+}
+
+func (m *machine) Enrolled() bool   { _, err := m.app.store.LoadToken(); return err == nil }
+func (m *machine) Hostname() string { return m.app.sys.Hostname() }
+func (m *machine) Version() string  { return version.Version }
+func (m *machine) Desktop() string  { return m.app.sys.Detect().DesktopOf("", 0).Kind }
+func (m *machine) Check() error     { return m.sys.Check() }
+func (m *machine) Firewall() bool   { return m.app.sys.Detect().UFWActive() }
+
+func (m *machine) Accounts(uid int) []setup.Account {
+	f, err := os.Open("/etc/passwd")
+	if err != nil {
+		return nil
+	}
+	defer func() { _ = f.Close() }()
+	return accountsFor(f, uid, isAdmin)
+}
+
+// accountsFor: the account of the person, or, when it is not known or root, those of the people of this computer; and always
+// the account for maintenance. Never root, a second name of root or an account of the system.
+func accountsFor(passwd io.Reader, uid int, admin func(name string) bool) []setup.Account {
+	var own, others []setup.Account
+	extra := setup.Account{Name: setup.NewAccount, Kind: "new"}
+	usable := true
+	sc := bufio.NewScanner(passwd)
+	for sc.Scan() {
+		p := strings.Split(sc.Text(), ":")
+		if len(p) != 7 || !sshkeys.ValidName(p[0]) {
+			continue
+		}
+		id, err := strconv.Atoi(p[2])
+		if err != nil {
+			continue
+		}
+		if p[0] == setup.NewAccount {
+			// it is there already: it is offered as what it is
+			extra.Kind, extra.Admin, usable = "other", admin(p[0]), id >= 1000
+			continue
+		}
+		if id < 1000 || id >= 60000 || p[0] == ServiceAccount || strings.HasSuffix(p[6], "/nologin") || strings.HasSuffix(p[6], "/false") || !strings.HasPrefix(p[5], "/") {
+			continue
+		}
+		if id == uid {
+			own = append(own, setup.Account{Name: p[0], Kind: "own", Admin: admin(p[0])})
+		} else if len(others) < 8 {
+			others = append(others, setup.Account{Name: p[0], Kind: "other", Admin: admin(p[0])})
+		}
+	}
+	list := own
+	if len(own) == 0 {
+		list = others
+	}
+	if usable {
+		list = append(list, extra)
+	}
+	return list
+}
+
+// groups whose members are administrators or can become root
+var adminGroups = []string{"root", "sudo", "wheel", "admin", "docker", "lxd", "incus", "incus-admin", "libvirt", "disk", "shadow"}
+
+func isAdmin(name string) bool {
+	if u, err := user.Lookup(name); err == nil {
+		ids, _ := u.GroupIds()
+		for _, id := range ids {
+			if g, err := user.LookupGroupId(id); err == nil && slices.Contains(adminGroups, g.Name) {
+				return true
+			}
+		}
+	}
+	if !have("sudo") {
+		return false
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	cmd := exec.CommandContext(ctx, "sudo", "-n", "-l", "-U", name) // #nosec G204 -- fixed program, a checked name
+	cmd.Env = append(os.Environ(), "LC_ALL=C")
+	out, _ := cmd.Output()
+	return strings.Contains(string(out), " may run ")
+}
+
+func (m *machine) Prepare(ctx context.Context, tmux bool) (prepare.Result, func(), error) {
+	return m.sys.Prepare(ctx, tmux)
+}
+
+func (m *machine) Probe(ctx context.Context, server string) error {
+	err := api.Probe(ctx, server)
+	switch {
+	case err == nil:
+		return nil
+	case errors.Is(err, api.ErrNoGateControl):
+		return &setup.Coded{Code: "no_gatecontrol"}
+	}
+	return &setup.Coded{Code: api.NetworkCode(err), Detail: err.Error()}
+}
+
+func (m *machine) Enroll(ctx context.Context, server, code, name string) error {
+	return m.quiet(code+"\n", func(a *app) error { return a.enroll(ctx, []string{server, "--code-stdin", "--name=" + name}) })
+}
+
+func (m *machine) CreateAccount(ctx context.Context, name string) error {
+	return m.quiet("", func(a *app) error { return a.accountCreate(ctx, []string{name}) })
+}
+
+func (m *machine) ShareSSH(ctx context.Context, account string, tmux bool) error {
+	return m.share(ctx, "ssh", "--as", account, "--tmux="+strconv.FormatBool(tmux))
+}
+
+func (m *machine) ShareDesktop(ctx context.Context) error { return m.share(ctx, "desktop") }
+
+// share: the service needs a moment after its start.
+func (m *machine) share(ctx context.Context, args ...string) error {
+	for i := 0; ; i++ {
+		err := m.quiet("", func(a *app) error { return a.share(ctx, args) })
+		var c *setup.Coded
+		if err == nil || i == 7 || (errors.As(err, &c) && slices.Contains([]string{"no_share_right", "http_401", "http_404", "not_running"}, c.Code)) {
+			if c != nil && c.Code == "failed" {
+				c.Code = "share_failed"
+			}
+			return err
+		}
+		select {
+		case <-ctx.Done():
+			return err
+		case <-time.After(2 * time.Second):
+		}
+	}
+}
+
+func (m *machine) Progress(ctx context.Context) (setup.Progress, error) {
+	ctx, cancel := context.WithTimeout(ctx, 5*time.Second)
+	defer cancel()
+	var s agent.Status
+	if err := ctl.Call(ctx, m.app.store.P.Socket(), "status", nil, &s); err != nil {
+		return setup.Progress{}, err
+	}
+	return setup.Progress{Connected: s.VPN.Connected, VPNProblem: s.VPN.Problem, Registered: s.Registered, Problem: s.Problem,
+		Open: s.ShareMode == "open" && s.AllowOpen, Address: s.VPN.Address}, nil
+}
