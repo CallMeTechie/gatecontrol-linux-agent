@@ -83,6 +83,14 @@ open_page() { # as kim, through sudo → $url $key
 page() { local who=$1; shift; docker exec -u "$who" "$box" sh /page.sh "$url" "$@" >"$work/out" 2>&1; }
 has() { grep -qF -- "$1" "$work/out" || fail "missing: $1"; }
 connect() { page kim post /api/connect "{\"name\":\"werkstatt\",\"account\":\"$1\",\"tmux\":true,\"desktop\":false,\"server\":\"$gate\",\"code\":\"$2\"}"; }
+step_runs() { page kim get /api/state && grep -q "\"id\":\"$1\",\"state\":\"run\"" "$work/out"; }
+not_locked() {
+  for u in ssh.service ssh.socket sshd.service; do case $(in_box systemctl is-enabled $u 2>/dev/null || true) in masked*) fail "$u is still locked" ;; esac; done
+  in_box test ! -e /etc/gatecontrol-agent/ssh-held.json || fail 'a note about SSH is left'
+}
+signed_in() { in_box test -s /var/lib/gatecontrol-agent/token; }
+shared_now() { sh_box "cat ~$1/.ssh/authorized_keys" 2>/dev/null | grep '^from="10.98.0.1".*gatecontrol-agent:100001$' >/dev/null; }
+shared_for() { shared_now "$1" || fail "signed in, but $1 is not shared"; }
 phase() { page kim get /api/state && grep -q "\"phase\":\"$1\"" "$work/out"; }
 
 say 'the package alone opens nothing'
@@ -124,7 +132,7 @@ in_box test ! -e /etc/ssh/sshd_config.d/01-gatecontrol.conf || fail 'the setting
 in_box test ! -e /var/lib/gatecontrol-agent/token || fail 'signed in'
 
 say 'the web part dies: nothing is left'
-in_box systemctl kill --signal=KILL gatecontrol-agent-setup-web.service
+in_box sh -c "kill -9 $pid"
 no_page 'after the web part died'
 
 if sh_box 'command -v apt-get' >/dev/null; then
@@ -162,9 +170,60 @@ connect gcwartung 1111-1111-1111-1111
 until_ok 60 'it installs' sh_box 'pgrep -x "apt-get|dnf|dnf5|pacman|apt|http" || command -v sshd'
 in_box systemctl stop gatecontrol-agent-setup.service
 no_page 'after a stop'
-in_box test ! -e /var/lib/gatecontrol-agent/token || fail 'signed in although it was stopped'
-! ssh_on || fail 'SSH stayed on after a stop'
-for u in ssh.service ssh.socket sshd.service; do [ "$(in_box systemctl is-enabled $u 2>/dev/null || true)" != masked-runtime ] || fail "$u is still masked"; done
+# (a fast computer may have got to the code already: then the share belongs to it)
+if signed_in; then shared_for gcwartung; in_box gatecontrol-agent unenroll >/dev/null; echo 'it was signed in and shared already'
+else ! ssh_on || fail 'SSH stayed on after a stop'; fi
+not_locked
+
+if sh_box 'command -v apt-get' >/dev/null; then
+  say 'the power fails between the installation of SSH and its check, and old settings allow passwords'
+  sh_box 'apt-get purge -y -qq openssh-server >/dev/null 2>&1; mkdir -p /etc/ssh; printf "PasswordAuthentication yes\n" >/etc/ssh/sshd_config
+    printf "DPkg::Post-Invoke { \"[ ! -x /usr/sbin/sshd ] || { touch /at-the-check; sleep 20; }\"; };\n" >/etc/apt/apt.conf.d/98test; rm -f /at-the-check'
+  open_page; page kim open "$key"
+  connect gcwartung 1111-1111-1111-1111
+  until_ok 300 'SSH is installed' in_box test -e /at-the-check
+  docker kill --signal KILL "$box" >/dev/null; docker start "$box" >/dev/null
+  until_ok 90 'the computer runs' booted
+  sleep 3
+  ! ssh_on || fail 'SSH came on with passwords after the power failure'
+  sh_box 'rm /etc/apt/apt.conf.d/98test'
+  open_page; page kim open "$key"
+  not_locked
+  connect gcwartung 1111-1111-1111-1111
+  until_ok 300 'the page says what is wrong with SSH' phase failed
+  has 'ssh_passwords'
+  sleep 1
+  ! ssh_on || fail 'SSH is on with passwords'
+  not_locked
+  in_box systemctl stop gatecontrol-agent-setup.service
+  sh_box 'apt-get purge -y -qq openssh-server >/dev/null 2>&1; rm -f /etc/ssh/sshd_config'
+fi
+
+say 'stopped while the code is redeemed: signing in and the share are finished, then the page goes on there'
+open_page; page kim open "$key"
+connect gcwartung 8888-8888-8888-8888
+until_ok 300 'the code is on its way' step_runs code
+in_box systemctl stop gatecontrol-agent-setup.service
+no_page 'after the stop'
+signed_in || fail 'the code is used up and the computer is not signed in'
+shared_for gcwartung
+in_box gatecontrol-agent unenroll >/dev/null
+
+say 'the power fails right after signing in, before the share'
+open_page; page kim open "$key"
+helper=$(in_box systemctl show -p MainPID --value gatecontrol-agent-setup.service)
+connect gcwartung 1111-1111-1111-1111
+sh_box "n=0; until [ -s /var/lib/gatecontrol-agent/token ]; do n=\$((n + 1)); [ \$n -lt 30000 ] || exit 1; sleep 0.01; done; kill -9 $helper" || fail 'never signed in'
+docker kill --signal KILL "$box" >/dev/null; docker start "$box" >/dev/null
+until_ok 90 'the computer runs' booted
+no_page 'after the power failure'
+! sh_box 'cat ~gcwartung/.ssh/authorized_keys' 2>/dev/null | grep gatecontrol-agent >/dev/null || fail 'shared already: this test proves nothing'
+open_page; page kim open "$key"
+page kim get /api/state && has '"signedIn":true'
+until_ok 60 'it goes on with the share' shared_now gcwartung
+if [ -z "${GC_TEST_NO_WG:-}" ]; then until_ok 60 'and to the end' phase done; else in_box systemctl stop gatecontrol-agent-setup.service; fi
+no_page 'at the end'
+in_box gatecontrol-agent unenroll >/dev/null
 
 say 'the good case'
 route=$(in_box ip route show default)
@@ -185,7 +244,7 @@ fi
 no_page 'at the end'
 in_box systemctl is-active --quiet gatecontrol-agent.service || fail 'the service does not run'
 grep -q '"name": "werkstatt"' <(in_box cat /etc/gatecontrol-agent/agent.json) || fail 'the name got lost'
-sh_box 'cat ~gcwartung/.ssh/authorized_keys' | grep '^from="10.98.0.1".*gatecontrol-agent:100001$' >/dev/null || fail 'no key line'
+shared_for gcwartung
 [ "$(sh_box 'getent shadow gcwartung' | cut -d: -f2)" = '*' ] || fail 'the account has a password'
 ! sh_box 'id -nG gcwartung' | grep -wE 'sudo|wheel|root' >/dev/null || fail 'the account has administrator rights'
 ssh_on || fail 'SSH is off'
@@ -196,6 +255,8 @@ for p in nft tmux; do sh_box "PATH=/usr/sbin:/usr/bin command -v $p" >/dev/null 
 ! in_box journalctl --no-pager | grep -F "$key" >/dev/null || fail 'the key is in the log'
 
 say 'connected: there is no page any more, not after a restart either'
+# (without a tunnel the page would go on waiting for it; a share by hand ends that)
+[ -z "${GC_TEST_NO_WG:-}" ] || in_box gatecontrol-agent share code >/dev/null
 docker exec -u kim "$box" sudo gatecontrol-agent setup >"$work/out"
 has "https://$gate"; ! grep -q '127.0.0.1' "$work/out" || fail 'a page'
 no_page 'connected'

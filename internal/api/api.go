@@ -66,8 +66,12 @@ type Client struct {
 // New makes a client; token may be empty (enroll).
 func New(server, token, fingerprint string) *Client {
 	return &Client{Server: strings.TrimRight(server, "/"), Token: token, Fingerprint: fingerprint,
-		HTTP: &http.Client{Timeout: 20 * time.Second}, StreamHTTP: &http.Client{}}
+		HTTP: &http.Client{Timeout: 20 * time.Second, CheckRedirect: stay}, StreamHTTP: &http.Client{CheckRedirect: stay}}
 }
+
+// stay: the code and the token go to the address the person gave and nowhere else, whatever that one says. (GateControl never
+// redirects the calls of the agent.)
+func stay(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
 
 // Fingerprint of this machine: SHA-256 of /etc/machine-id with a fixed salt (64 hex).
 func Fingerprint(machineIDFile string) string {
@@ -210,7 +214,7 @@ var ErrNoGateControl = errors.New("no_gatecontrol")
 
 // Probe asks an address whether it is GateControl, without a code or a token. It does not follow to another address.
 func Probe(ctx context.Context, server string) error {
-	c := &http.Client{Timeout: 10 * time.Second, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
+	c := &http.Client{Timeout: 10 * time.Second, CheckRedirect: stay}
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, server+"/health", nil)
 	if err != nil {
 		return err

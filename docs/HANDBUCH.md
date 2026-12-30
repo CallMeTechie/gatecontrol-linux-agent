@@ -54,8 +54,18 @@ Administrators ein. Der Browser öffnet die Einrichtungsseite. (Fehlt der Menüe
 
 Die Seite öffnet sich nie von selbst und ist nur auf diesem Rechner erreichbar (`127.0.0.1`, jedes Mal ein anderer Port), nur für
 das Konto, das sie geöffnet hat, und nur in einem Browser. Sie schließt sich danach, spätestens nach 30 Minuten oder mit einem
-Neustart. Den Dienst verändert sie nicht. Lief bisher kein SSH, geht es nur mit Schlüsseln an; lassen seine Einstellungen Passwörter
+Neustart. Wird sie nach dem Einlösen des Codes unterbrochen (Neustart, Stromausfall), öffne sie einfach noch einmal: Sie macht dort
+weiter, ein neuer Code ist nicht nötig. Den Dienst verändert sie nicht. Lief bisher kein SSH, geht es nur mit Schlüsseln an; lassen seine Einstellungen Passwörter
 zu, bleibt es aus. Wird der Code nicht angenommen, ist SSH danach wieder aus.
+
+Gut zu wissen:
+
+* Der Link ist an dein Konto gebunden, nicht an den Browser. Programme, die unter **deinem** Konto laufen, könnten ihn vor dir benutzen.
+  Steht im Browser „Diese Seite ist zu“ und war das nicht dein Fenster, verbinde nichts und starte neu. Das andere Fenster ist dann zu.
+* Wer sich direkt als root anmeldet, ist dem Agent manchmal nicht bekannt. Dann gilt der Link für jedes Konto des Rechners. Die Konsole
+  und die Seite sagen das. Gib ihn niemandem.
+* Fällt der Strom aus, während SSH installiert wird, bleibt SSH gesperrt, bis du die Seite noch einmal öffnest. Von Hand hebt
+  `sudo gatecontrol-agent setup-helper --release` die Sperre auf.
 
 ### In der Konsole
 

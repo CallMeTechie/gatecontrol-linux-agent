@@ -11,8 +11,13 @@ Releases entstehen automatisch beim Merge auf `main` (`.github/workflows/release
   zusehen, fertig. Fehlende Programme installiert sie selbst. Klappt etwas nicht, steht da, woran es liegt und was hilft.
 * Die Seite öffnet sich nie von selbst, ist nur auf dem Rechner selbst erreichbar, nur für das Konto, das sie geöffnet hat, und
   schließt sich danach, spätestens nach 30 Minuten. Es kommt kein Dienst dazu.
+* **Code und Zugangsschlüssel gehen nur noch an die eingegebene Adresse.** Bisher folgte der Agent einer Umleitung des Servers, auch zu
+  einer anderen Adresse und ohne https, und schickte beides mit. GateControl selbst leitet diese Aufrufe nie um. Steht vor deinem
+  GateControl eine Umleitung von einer alten Adresse, melde den Rechner mit der neuen an.
+* `enroll` schreibt den Zugang zuletzt. Fällt dabei der Strom aus, bleibt keine halbe Anmeldung zurück.
 * · Set-up page in the browser: menu entry “Set up GateControl” or `sudo gatecontrol-agent setup`; only on the computer itself,
-  only for the account that opened it, closed afterwards.
+  only for the account that opened it, closed afterwards. The code and the token go only to the address that was entered, redirects are
+  not followed any more. `enroll` writes the token last.
 
 ## [1.2.0] — 2026-12-29
 

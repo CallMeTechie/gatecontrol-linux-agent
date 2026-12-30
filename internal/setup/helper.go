@@ -50,6 +50,10 @@ type Machine interface {
 	Prepare(ctx context.Context, tmux bool) (prepare.Result, func(), error)
 	Probe(ctx context.Context, server string) error
 	Enroll(ctx context.Context, server, code, name string) error
+	// what is left to do after signing in, kept on disk
+	SavePending(p *config.Pending) error
+	ClearPending()
+	StartService(ctx context.Context)
 	CreateAccount(ctx context.Context, name string) error
 	ShareSSH(ctx context.Context, account string, tmux bool) error
 	ShareDesktop(ctx context.Context) error
@@ -187,7 +191,7 @@ func (h *Helper) answer(ctx context.Context, op string, args json.RawMessage) (a
 		h.mu.Lock()
 		uid := h.uid
 		h.mu.Unlock()
-		return Info{Name: h.Machine.Hostname(), Accounts: h.Machine.Accounts(uid), Desktop: h.Machine.Desktop(), Until: h.Until}, nil
+		return Info{Name: h.Machine.Hostname(), Accounts: h.Machine.Accounts(uid), Desktop: h.Machine.Desktop(), Until: h.Until, AnyAccount: uid < 0}, nil
 	case OpProbe:
 		var p Probe
 		if json.Unmarshal(args, &p) != nil {
@@ -316,21 +320,50 @@ func (h *Helper) connect(ctx context.Context, o Order) error {
 	}
 	h.busy, h.order, h.stage, h.notes = true, o, stageCheck, nil
 	h.details = []string{"gatecontrol-agent " + h.Machine.Version(), "GateControl: " + server, h.t("Konto: ", "Account: ") + o.Account}
-	h.state = State{Phase: PhaseWorking, Steps: []Step{
+	h.state = State{Phase: PhaseWorking, Steps: h.steps()}
+	h.wg.Add(1)
+	go func() {
+		defer h.wg.Done()
+		defer h.idle()
+		if h.untilSignedIn(ctx, code) {
+			h.afterwards(ctx, false)
+		}
+	}()
+	return nil
+}
+
+func (h *Helper) steps() []Step {
+	return []Step{
 		{ID: "reach", Title: h.t("GateControl ist erreichbar", "GateControl can be reached")},
 		{ID: "prepare", Title: h.t("Rechner vorbereiten", "Prepare the computer")},
 		{ID: "code", Title: h.t("Code einlösen", "Redeem the code")},
 		{ID: "ssh", Title: h.t("Terminalzugang einrichten", "Set terminal access up")},
 		{ID: "vpn", Title: h.t("Sichere Verbindung aufbauen", "Build the secure connection")},
 		{ID: "register", Title: h.t("In GateControl anmelden", "Sign in to GateControl")},
-	}}
+	}
+}
+
+// Resume goes on with a set-up that was cut off after signing in: nothing is asked again, nothing chosen again.
+func (h *Helper) Resume(ctx context.Context, p *config.Pending) {
+	h.mu.Lock()
+	h.busy, h.stage = true, stageShare
+	h.order = Order{Name: p.Name, Account: p.Account, Tmux: p.Tmux, Desktop: p.Desktop, Server: p.Server}
+	h.details = []string{"gatecontrol-agent " + h.Machine.Version(), "GateControl: " + p.Server, h.t("Konto: ", "Account: ") + p.Account}
+	h.state = State{Phase: PhaseWorking, Steps: h.steps()}
+	h.mu.Unlock()
+	h.step("reach", "ok", "", "")
+	h.step("prepare", "ok", h.t("Rechner ist vorbereitet", "The computer is prepared"), "")
+	h.step("code", "ok", h.t("Code angenommen", "Code accepted"), "")
 	h.wg.Add(1)
 	go func() {
 		defer h.wg.Done()
-		h.work(ctx, code)
+		defer h.idle()
+		h.Machine.StartService(ctx)
+		h.afterwards(ctx, p.Shared)
 	}()
-	return nil
 }
+
+func (h *Helper) idle() { h.mu.Lock(); h.busy = false; h.mu.Unlock() }
 
 func (h *Helper) step(id, state, title, text string) {
 	h.mu.Lock()
@@ -376,16 +409,24 @@ func clip(s string, n int) string {
 	return s
 }
 
-func (h *Helper) work(ctx context.Context, code string) {
-	defer func() { h.mu.Lock(); h.busy = false; h.mu.Unlock() }()
-	if !h.untilSignedIn(ctx, code) {
+// afterwards: nothing needs the code any more. A problem is tried again, by itself or with the button, and when this run ends
+// the next one goes on here (Resume).
+func (h *Helper) afterwards(ctx context.Context, shared bool) {
+	if shared {
+		h.step("ssh", "ok", h.t("Terminalzugang eingerichtet", "Terminal access is set up"), "")
+	} else if !h.share(ctx) {
 		return
 	}
-	// from here on nothing needs the code: a problem is tried again, by itself or with the button
-	if !h.share(ctx) || !h.watch(ctx) {
-		return
+	if h.watch(ctx) {
+		h.finish(ctx)
 	}
-	h.finish(ctx)
+}
+
+func (h *Helper) savePending(shared bool) error {
+	h.mu.Lock()
+	o := h.order
+	h.mu.Unlock()
+	return h.Machine.SavePending(&config.Pending{Server: o.Server, Name: o.Name, Account: o.Account, Tmux: o.Tmux, Desktop: o.Desktop, Shared: shared})
 }
 
 func (h *Helper) untilSignedIn(ctx context.Context, code string) bool {
@@ -420,8 +461,15 @@ func (h *Helper) untilSignedIn(ctx context.Context, code string) bool {
 		h.fail("code", ctx.Err())
 		return false
 	}
-	if err := h.Machine.Enroll(ctx, o.Server, code, o.Name); err != nil {
+	if err := h.savePending(false); err != nil {
+		undo()
+		h.fail("code", err)
+		return false
+	}
+	// signing in and the share belong together: a stop that comes now waits for both (a few seconds)
+	if err := h.Machine.Enroll(context.WithoutCancel(ctx), o.Server, code, o.Name); err != nil {
 		undo() // as before: nobody can sign in over SSH
+		h.Machine.ClearPending()
 		h.fail("code", err)
 		return false
 	}
@@ -487,7 +535,7 @@ func (h *Helper) share(ctx context.Context) bool {
 	for {
 		h.resume()
 		h.step("ssh", "run", "", text)
-		err := h.shareOnce(ctx, o)
+		err := h.shareOnce(context.WithoutCancel(ctx), o)
 		if err == nil {
 			h.step("ssh", "ok", h.t("Terminalzugang eingerichtet", "Terminal access is set up"), text)
 			break
@@ -498,12 +546,15 @@ func (h *Helper) share(ctx context.Context) bool {
 		}
 	}
 	if o.Desktop {
-		if err := h.Machine.ShareDesktop(ctx); err != nil {
+		if err := h.Machine.ShareDesktop(context.WithoutCancel(ctx)); err != nil {
 			h.note(h.t("Der Desktop ist nicht freigegeben. Alles andere ist eingerichtet.", "The desktop is not shared. Everything else is set up."), "")
 			h.mu.Lock()
 			h.order.Desktop = false
 			h.mu.Unlock()
 		}
+	}
+	if err := h.savePending(true); err != nil {
+		h.Log.Warn("not noted that the share is done", "err", err)
 	}
 	return true
 }
@@ -588,6 +639,7 @@ func (h *Helper) finish(ctx context.Context) {
 	defer h.mu.Unlock()
 	h.state.Phase, h.state.Problem = PhaseDone, nil
 	h.state.Result = &Result{Name: h.order.Name, Account: h.order.Account, Desktop: h.order.Desktop, Open: p.Open, URL: h.order.Server + PluginPage, Notes: h.notes}
+	h.Machine.ClearPending()
 	h.Log.Info("the computer is connected")
 }
 

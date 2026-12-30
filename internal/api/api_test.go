@@ -95,3 +95,26 @@ func TestFingerprint(t *testing.T) {
 		t.Fatal(a)
 	}
 }
+
+// The code and the token stay with the address the person gave.
+func TestNoRedirect(t *testing.T) {
+	var got []string
+	other := httptest.NewServer(http.HandlerFunc(func(_ http.ResponseWriter, r *http.Request) {
+		got = append(got, r.Method+" "+r.URL.Path+" "+r.Header.Get("X-API-Token"))
+	}))
+	defer other.Close()
+	for _, status := range []int{301, 302, 303, 307, 308} {
+		s := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { http.Redirect(w, r, other.URL+r.URL.Path, status) }))
+		c := New(s.URL, "gc_example", "")
+		c.HTTP.Transport, c.StreamHTTP.Transport = s.Client().Transport, s.Client().Transport
+		if _, err := c.Enroll(context.Background(), "1111-1111-1111-1111", "x"); CodeOf(err) != fmt.Sprintf("http_%d", status) {
+			t.Errorf("%d: %v", status, err)
+		}
+		_, _ = c.Config(context.Background(), 1)
+		_ = c.Stream(context.Background(), 0, func(Notification) {})
+		s.Close()
+	}
+	if len(got) > 0 {
+		t.Fatalf("somebody else got: %v", got)
+	}
+}

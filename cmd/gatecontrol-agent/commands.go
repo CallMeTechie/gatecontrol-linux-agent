@@ -273,7 +273,8 @@ func (a *app) enroll(ctx context.Context, args []string) error {
 	if err := os.Remove(a.store.P.SSHAccounts()); err != nil && !errors.Is(err, os.ErrNotExist) {
 		return err
 	}
-	if err := a.store.SaveToken(res.Token); err != nil {
+	// the token comes last: with it the computer is signed in, so everything else has to be there (a power failure in between)
+	if err := os.Remove(a.store.P.TokenFile()); err != nil && !errors.Is(err, os.ErrNotExist) {
 		return err
 	}
 	if err := a.store.SaveWG(w); err != nil {
@@ -285,8 +286,12 @@ func (a *app) enroll(ctx context.Context, args []string) error {
 	if err := a.store.SaveAgent(cfg); err != nil {
 		return err
 	}
-	a.chownService(a.store.P.TokenFile(), a.store.P.WGFile(), a.store.P.StateFile())
+	a.chownService(a.store.P.WGFile(), a.store.P.StateFile())
 	a.chgrpService(a.store.P.AgentFile())
+	if err := a.store.SaveToken(res.Token); err != nil {
+		return err
+	}
+	a.chownService(a.store.P.TokenFile())
 	a.line(a.t("Gerätename", "Device name"), host)
 	addr := strings.TrimSuffix(w.Address, "/32")
 	if *mode == config.WGQuick {

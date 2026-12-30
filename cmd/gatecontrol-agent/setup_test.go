@@ -10,6 +10,7 @@ import (
 	"testing"
 
 	"github.com/CallMeTechie/gatecontrol-linux-agent/internal/api"
+	"github.com/CallMeTechie/gatecontrol-linux-agent/internal/config"
 	"github.com/CallMeTechie/gatecontrol-linux-agent/internal/setup"
 )
 
@@ -111,6 +112,14 @@ func TestSetupNeedsRootAndSaysConnected(t *testing.T) {
 		t.Errorf("the web part as root: %d", code)
 	}
 	_ = a.store.SaveToken("x")
+	if a.store.Enrolled() {
+		t.Error("a token without the settings is no sign-in")
+	}
+	cfg := &config.Agent{Server: "https://gate.example.com", Name: "x"}
+	cfg.Defaults()
+	if err := a.store.SaveAgent(cfg); err != nil {
+		t.Fatal(err)
+	}
 	if code := a.exitCode(a.main(context.Background(), []string{"setup"})); code != exitOK || !strings.Contains(o.String(), "schon verbunden") {
 		t.Errorf("%d %s", code, o)
 	}
@@ -175,5 +184,35 @@ func TestBrowserAddress(t *testing.T) {
 		if got, ok := browserAddress(c.in); ok != (c.want != "") || (ok && got != c.want) {
 			t.Errorf("%+v: %q %v", c.in, got, ok)
 		}
+	}
+}
+
+func TestUnfinished(t *testing.T) {
+	a, _, _ := testApp(t, "de", 0)
+	ctx := context.Background()
+	if a.unfinished(ctx) {
+		t.Error("nothing was begun")
+	}
+	p := &config.Pending{Server: "https://gate.example.com", Name: "x", Account: "demo"}
+	if err := a.store.SavePending(p); err != nil {
+		t.Fatal(err)
+	}
+	if !a.unfinished(ctx) {
+		t.Error("cut off")
+	}
+	// done by hand: the page does not come back to it
+	_ = a.main(ctx, []string{"share", "ssh", "off"})
+	if a.unfinished(ctx) {
+		t.Error("after share")
+	}
+	_ = a.store.SavePending(p)
+	_ = a.main(ctx, []string{"enroll"})
+	if a.unfinished(ctx) {
+		t.Error("after enroll")
+	}
+	_ = a.store.SavePending(p)
+	_ = a.store.RemoveAll()
+	if a.unfinished(ctx) {
+		t.Error("after unenroll")
 	}
 }

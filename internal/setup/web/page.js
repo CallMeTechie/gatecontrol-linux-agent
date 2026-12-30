@@ -74,6 +74,7 @@
       return el('label', { className: 'choice' }, el('input', { type: 'radio', name: 'account', value: a.name, checked: i === 0 }),
         el('span', {}, el('b', { textContent: a.kind === 'new' ? L.new_title : a.name }), el('small', { textContent: text })));
     }));
+    $('any').hidden = !info.anyAccount;
     $('desktop').disabled = !info.desktop;
     $('desktop-sub').textContent = info.desktop ? L.desktop_sub : L.desktop_none;
   }

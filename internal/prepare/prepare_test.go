@@ -15,6 +15,7 @@ type fake struct {
 	t        *testing.T
 	programs map[string]bool
 	enabled  map[string]bool
+	masked   map[string]bool
 	active   bool
 	show     map[string]string // "unit property" → value
 	sshdT    string
@@ -23,7 +24,7 @@ type fake struct {
 }
 
 func newFake(t *testing.T) *fake {
-	f := &fake{t: t, programs: map[string]bool{"apt-get": true, "sshd": true, "nft": true, "tmux": true}, enabled: map[string]bool{}, fails: map[string]string{},
+	f := &fake{t: t, programs: map[string]bool{"apt-get": true, "sshd": true, "nft": true, "tmux": true}, enabled: map[string]bool{}, masked: map[string]bool{}, fails: map[string]string{},
 		sshdT: "Port 22\nPasswordAuthentication no\nKbdInteractiveAuthentication no\npubkeyauthentication yes\n",
 		show: map[string]string{"ssh.service ExecStart": "{ path=/usr/sbin/sshd ; argv[]=/usr/sbin/sshd -D $SSHD_OPTS ; ignore_errors=no ; start_time=[n/a] }",
 			"ssh.service EnvironmentFiles": "/etc/default/ssh (ignore_errors=yes)", "ssh.socket Accept": "no", "ssh.socket Triggers": "ssh.service"}}
@@ -48,14 +49,29 @@ func newFake(t *testing.T) *fake {
 					return "", errors.New("inactive")
 				}
 			case strings.HasPrefix(c, "systemctl is-enabled"):
-				if !f.enabled[args[2]] {
-					return "", errors.New("disabled")
+				u := args[len(args)-1]
+				if f.masked[u] {
+					return "masked\n", errors.New("exit 1")
 				}
+				if !f.enabled[u] {
+					return "disabled\n", errors.New("exit 1")
+				}
+				return "enabled\n", nil
+			case strings.HasPrefix(c, "systemctl mask"), strings.HasPrefix(c, "systemctl unmask"):
+				f.masked[args[len(args)-1]] = args[0] == "mask"
+			case strings.HasPrefix(c, "systemctl disable"):
+				f.enabled[args[len(args)-1]] = false
+			case strings.HasPrefix(c, "systemctl enable"):
+				if f.masked[args[len(args)-1]] {
+					return "masked", errors.New("exit 1")
+				}
+				f.enabled[args[len(args)-1]] = true
 			case strings.HasPrefix(c, "systemctl show"):
 				return f.show[args[4]+" "+args[2]] + "\n", nil
 			case c == "sshd -T":
 				return f.sshdT, nil
 			case strings.HasPrefix(c, "apt-get install"):
+				f.enabled["ssh.service"] = true // as the package does
 				for _, p := range args {
 					f.programs[map[string]string{"openssh-server": "sshd", "nftables": "nft"}[p]] = true
 				}
@@ -140,9 +156,12 @@ func TestPrepareFreshSSH(t *testing.T) {
 	at := func(prefix string) int {
 		return slices.IndexFunc(f.calls, func(c string) bool { return strings.HasPrefix(c, prefix) })
 	}
-	mask, install, unmask, check, start := at("systemctl mask --runtime"), at("apt-get install"), at("systemctl unmask"), at("sshd -T"), at("systemctl enable --now ssh.service")
+	mask, install, unmask, check, start := at("systemctl mask ssh.service"), at("apt-get install"), at("systemctl unmask"), at("sshd -T"), at("systemctl enable --now ssh.service")
 	if mask < 0 || mask > install || install > unmask || unmask > check || check > start {
 		t.Fatalf("wrong order: %v", f.calls)
+	}
+	if !f.enabled["ssh.service"] || f.masked["ssh.service"] || f.held() {
+		t.Fatal("not on, or something is left")
 	}
 	if !strings.HasSuffix(f.calls[install], " nftables openssh-server tmux") {
 		t.Fatal(f.calls[install])
@@ -182,7 +201,7 @@ func TestPrepareTakesBack(t *testing.T) {
 		t.Fatalf("%v", err)
 	}
 	undo()
-	if f.did("systemctl enable") || !f.did("systemctl unmask") || !f.did("systemctl stop ssh.service") || f.did("systemctl disable --now ssh.service") || !f.did("systemctl disable --now sshd.service") {
+	if f.held() || f.did("systemctl enable") || !f.did("systemctl unmask") || !f.did("systemctl stop ssh.service") || f.did("systemctl disable --now ssh.service") || !f.did("systemctl disable --now sshd.service") {
 		t.Fatalf("%v", f.calls)
 	}
 	// settings of somebody else at the same place stay
@@ -237,7 +256,19 @@ func TestKeysOnly(t *testing.T) {
 		"socket, one sshd for each": {func(f *fake) { f.enabled["ssh.socket"] = true; f.show["ssh.socket Accept"] = "yes" }, SSHUnclear},
 		"socket of something else":  {func(f *fake) { f.enabled["ssh.socket"] = true; f.show["ssh.socket Triggers"] = "x.service" }, SSHUnclear},
 		"systemd does not say it":   {func(f *fake) { f.fails["systemctl show"] = "" }, SSHUnclear},
-		"a file that is too large":  {func(f *fake) { f.file("/etc/ssh/sshd_config.d/z.conf", strings.Repeat("#\n", 1<<20)) }, SSHUnclear},
+		"sshd knows more: [!z]": {func(f *fake) {
+			f.file("/etc/ssh/x/a.conf", "Match User kim\n")
+			f.add(main, "Include /etc/ssh/x/[!z]*.conf\n")
+		}, SSHUnclear},
+		"a class":           {func(f *fake) { f.add(main, "Include /etc/ssh/x/[[:alpha:]].conf\n") }, SSHUnclear},
+		"a range":           {func(f *fake) { f.add(main, "Include /etc/ssh/x/[a-c].conf\n") }, SSHUnclear},
+		"? is a byte there": {func(f *fake) { f.add(main, "Include /etc/ssh/x/??.conf\n") }, SSHUnclear},
+		"braces":            {func(f *fake) { f.add(main, "Include /etc/ssh/{a,b}.conf\n") }, SSHUnclear},
+		"the one of Fedora": {func(f *fake) {
+			f.file("/etc/crypto-policies/back-ends/opensshserver.config", "Ciphers x@openssh.com\n")
+			f.add(main, "Include /etc/crypto-policies/back-ends/opensshserver.config\n")
+		}, ""},
+		"a file that is too large": {func(f *fake) { f.file("/etc/ssh/sshd_config.d/z.conf", strings.Repeat("#\n", 1<<20)) }, SSHUnclear},
 	} {
 		t.Run(name, func(t *testing.T) {
 			f := newFake(t)
@@ -251,5 +282,43 @@ func TestKeysOnly(t *testing.T) {
 			}
 			undo()
 		})
+	}
+}
+
+func (f *fake) held() bool { _, err := os.Stat(f.path(heldFile)); return err == nil }
+
+// The power fails between the installation and the check: SSH stays locked after the restart, whatever the package switched on, and
+// the next run makes it as it was before.
+func TestCutOffBeforeTheCheck(t *testing.T) {
+	f := newFake(t)
+	f.programs = map[string]bool{"apt-get": true}
+	f.masked["sshd.socket"] = true // by an administrator
+	run := f.Run
+	f.Run = func(ctx context.Context, name string, args ...string) (string, error) {
+		out, err := run(ctx, name, args...)
+		if name == "apt-get" && args[0] == "install" {
+			panic("power")
+		}
+		return out, err
+	}
+	func() {
+		defer func() { _ = recover() }()
+		_, _, _ = f.Prepare(context.Background(), false)
+	}()
+	if !f.masked["ssh.service"] || !f.did("systemctl mask ssh.service") || !f.held() {
+		t.Fatalf("SSH would start: %v", f.calls)
+	}
+	f.Run = run
+	f.Recover(context.Background())
+	if f.masked["ssh.service"] || f.enabled["ssh.service"] || f.held() || !f.masked["sshd.socket"] {
+		t.Fatalf("not as before: %v %v", f.masked, f.enabled)
+	}
+	if _, err := os.Stat(f.path(dropin)); err == nil {
+		t.Fatal("the settings stayed")
+	}
+	n := len(f.calls)
+	f.Recover(context.Background())
+	if len(f.calls) != n {
+		t.Fatal("nothing is left to take back")
 	}
 }

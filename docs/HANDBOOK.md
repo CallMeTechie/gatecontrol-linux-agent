@@ -53,9 +53,18 @@ address for the browser.)
 4. **Done:** go on in GateControl. Whether permitted people connect without a code was your choice there when you created the code.
 
 The page never opens by itself. It can be reached only on this computer (`127.0.0.1`, another port every time), only by the account that
-opened it and only in one browser. It closes afterwards, at the latest after 30 minutes or with a restart. It does not change the
-service. Where SSH was off it goes on with keys only; when its settings allow passwords it stays off. When the code is refused SSH is
+opened it and only in one browser. It closes afterwards, at the latest after 30 minutes or with a restart. When it is cut off after the code was redeemed (a restart, a power failure), just
+open it once more: it goes on there, without a new code. It does not change the service. Where SSH was off it goes on with keys only; when its settings allow passwords it stays off. When the code is refused SSH is
 off again.
+
+Good to know:
+
+* The link belongs to your account, not to the browser. Programs that run under **your** account could use it before you. When the
+  browser says “This page is closed” and it was not your window, connect nothing and start anew. The other window is closed then.
+* Somebody who signs in directly as root is sometimes not known to the agent. Then the link works for every account of the computer; the
+  console and the page say so. Give it to nobody.
+* When the power fails while SSH is being installed, SSH stays locked until you open the page again. By hand
+  `sudo gatecontrol-agent setup-helper --release` takes the lock away.
 
 ### In the console
 

@@ -17,6 +17,7 @@ import (
 	"sync/atomic"
 	"time"
 
+	"github.com/CallMeTechie/gatecontrol-linux-agent/internal/config"
 	"github.com/CallMeTechie/gatecontrol-linux-agent/internal/prepare"
 	"github.com/CallMeTechie/gatecontrol-linux-agent/internal/setup"
 )
@@ -53,6 +54,9 @@ func (p *pretend) Enroll(_ context.Context, _, code, _ string) error {
 	}
 	return nil
 }
+func (*pretend) SavePending(*config.Pending) error           { return nil }
+func (*pretend) ClearPending()                               {}
+func (*pretend) StartService(context.Context)                {}
 func (*pretend) CreateAccount(context.Context, string) error { return nil }
 func (p *pretend) ShareSSH(context.Context, string, bool) error {
 	time.Sleep(400 * time.Millisecond)

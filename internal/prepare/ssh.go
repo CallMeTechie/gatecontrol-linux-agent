@@ -2,6 +2,7 @@ package prepare
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"io"
 	"io/fs"
@@ -10,6 +11,8 @@ import (
 	"regexp"
 	"slices"
 	"strings"
+
+	"github.com/CallMeTechie/gatecontrol-linux-agent/internal/config"
 )
 
 var sshUnits = []string{"ssh.socket", "ssh.service", "sshd.socket", "sshd.service"}
@@ -26,63 +29,113 @@ func (s *System) enabled(ctx context.Context, unit string) bool {
 	return err == nil
 }
 
+// held is what was done to SSH, also kept in heldFile until the settings were checked: after a power failure Recover takes it back.
 type held struct {
-	before     []string // units that were enabled
-	madeDropin bool
+	Before     []string `json:"before"` // units that were enabled
+	Masked     []string `json:"masked"` // locked by us (one an administrator locked stays as it is)
+	MadeDropin bool     `json:"madeDropin"`
+}
+
+const heldFile = "/etc/gatecontrol-agent/ssh-held.json"
+
+func (s *System) saveHeld(h held) error {
+	b, err := json.Marshal(h)
+	if err != nil {
+		return err
+	}
+	if err := os.MkdirAll(filepath.Dir(s.path(heldFile)), 0o750); err != nil {
+		return err
+	}
+	return config.WriteFileAtomic(s.path(heldFile), b, 0o600)
+}
+
+// Recover: an earlier run was cut off before it knew whether SSH may go on. SSH is off and locked since then; it becomes as it
+// was before.
+func (s *System) Recover(ctx context.Context) {
+	b, err := os.ReadFile(s.path(heldFile))
+	if err != nil {
+		return
+	}
+	var h held
+	if json.Unmarshal(b, &h) == nil {
+		s.undo(context.WithoutCancel(ctx), h)
+	}
+	_ = os.Remove(s.path(heldFile))
 }
 
 // hold: nobody could sign in over SSH so far. Until the settings were checked the service must not start either (the package
-// starts it).
+// starts it), not even after a restart of the computer in the middle.
 func (s *System) hold(ctx context.Context) (held, error) {
 	var h held
 	for _, u := range sshUnits {
-		if s.enabled(ctx, u) {
-			h.before = append(h.before, u)
+		out, err := s.Run(ctx, "systemctl", "is-enabled", u)
+		state := strings.TrimSpace(out)
+		if err == nil && state == "enabled" {
+			h.Before = append(h.Before, u)
+		}
+		if !strings.HasPrefix(state, "masked") {
+			h.Masked = append(h.Masked, u)
 		}
 	}
-	_, _ = s.Run(ctx, "systemctl", append([]string{"mask", "--runtime"}, sshUnits...)...)
 	f := s.path(dropin)
-	if _, err := os.Lstat(f); !errors.Is(err, fs.ErrNotExist) {
+	_, err := os.Lstat(f)
+	h.MadeDropin = errors.Is(err, fs.ErrNotExist)
+	if err := s.saveHeld(h); err != nil {
+		return held{}, &Error{SSHStart, err.Error()}
+	}
+	for _, u := range h.Masked {
+		_, _ = s.Run(ctx, "systemctl", "mask", u)              // fails for a unit of its own in /etc
+		_, _ = s.Run(ctx, "systemctl", "mask", "--runtime", u) // and for one that is there already in /run
+	}
+	if !h.MadeDropin {
 		return h, nil
 	}
 	if err := os.MkdirAll(filepath.Dir(f), 0o755); err != nil { //nolint:gosec // like the package of the distribution
 		return h, &Error{SSHStart, err.Error()}
 	}
 	text := "# GateControl (agent.sh): SSH was not running before. Keys only, no passwords.\nPasswordAuthentication no\nKbdInteractiveAuthentication no\n"
-	if err := os.WriteFile(f, []byte(text), 0o644); err != nil { //nolint:gosec // sshd's settings are readable for everybody
+	if err := config.WriteFileAtomic(f, []byte(text), 0o644); err != nil {
 		return h, &Error{SSHStart, err.Error()}
 	}
-	h.madeDropin = true
-	return h, os.Chmod(f, 0o644) //nolint:gosec // whatever the umask is
+	return h, nil
 }
 
-func (s *System) release(ctx context.Context) {
-	_, _ = s.Run(ctx, "systemctl", append([]string{"unmask", "--runtime"}, sshUnits...)...)
+func (s *System) release(ctx context.Context, h held) {
+	for _, u := range h.Masked {
+		_, _ = s.Run(ctx, "systemctl", "unmask", u)
+		_, _ = s.Run(ctx, "systemctl", "unmask", "--runtime", u)
+	}
 }
 
 func (s *System) undo(ctx context.Context, h held) {
-	s.release(ctx)
+	s.release(ctx, h)
 	for _, u := range sshUnits {
-		if slices.Contains(h.before, u) {
+		if slices.Contains(h.Before, u) {
 			_, _ = s.Run(ctx, "systemctl", "stop", u)
 		} else {
 			_, _ = s.Run(ctx, "systemctl", "disable", "--now", u)
 		}
 	}
-	if h.madeDropin {
+	if h.MadeDropin {
 		_ = os.Remove(s.path(dropin))
 	}
+	_ = os.Remove(s.path(heldFile))
 }
 
-func (s *System) startSSH(ctx context.Context) error {
+func (s *System) startSSH(ctx context.Context, h held) error {
 	_, _ = s.Run(ctx, "ssh-keygen", "-A")
-	// the package is installed: from here on nothing but this program starts the service (a held one shows no settings)
-	s.release(ctx)
+	// a locked service shows no settings. What the package switched on goes off again until the check is through
+	s.release(ctx, h)
 	unit := "sshd.service"
 	if s.enabled(ctx, "ssh.socket") {
 		unit = "ssh.socket"
 	} else if s.family() == deb {
 		unit = "ssh.service"
+	}
+	for _, u := range sshUnits {
+		if !slices.Contains(h.Before, u) {
+			_, _ = s.Run(ctx, "systemctl", "disable", u)
+		}
 	}
 	if err := s.keysOnly(ctx, unit); err != nil {
 		return err
@@ -90,6 +143,7 @@ func (s *System) startSSH(ctx context.Context) error {
 	if out, err := s.Run(ctx, "systemctl", "enable", "--now", unit); err != nil {
 		return &Error{SSHStart, tail(out, 5)}
 	}
+	_ = os.Remove(s.path(heldFile))
 	return nil
 }
 
@@ -113,12 +167,13 @@ func hasPrefixLine(text, prefix string) bool {
 }
 
 var (
-	quoted      = regexp.MustCompile(`(?m)^[^#\n]*["'\\]`)
-	matchRule   = regexp.MustCompile(`(?mi)^[ \t\r\f\v]*match([ \t\r\f\v=]|$)`)
-	includeRule = regexp.MustCompile(`(?mi)^[ \t\r\f\v]*include[ \t\r\f\v=]+(.*)$`)
-	optionsSet  = regexp.MustCompile(`(?m)^[ \t\r\f\v]*(SSHD_OPTS|OPTIONS)=["']*[^"'\s]`)
-	argvOf      = regexp.MustCompile(`argv\[\]=([^;]*[^; ]) *;`)
-	passwordsOn = regexp.MustCompile(`(?m)^(password|kbdinteractive|challengeresponse|keyboardinteractive|skey)authentication yes$`)
+	quoted       = regexp.MustCompile(`(?m)^[^#\n]*["'\\]`)
+	matchRule    = regexp.MustCompile(`(?mi)^[ \t\r\f\v]*match([ \t\r\f\v=]|$)`)
+	includeRule  = regexp.MustCompile(`(?mi)^[ \t\r\f\v]*include[ \t\r\f\v=]+(.*)$`)
+	plainPattern = regexp.MustCompile(`^[A-Za-z0-9_./*+,:@%=-]+$`)
+	optionsSet   = regexp.MustCompile(`(?m)^[ \t\r\f\v]*(SSHD_OPTS|OPTIONS)=["']*[^"'\s]`)
+	argvOf       = regexp.MustCompile(`argv\[\]=([^;]*[^; ]) *;`)
+	passwordsOn  = regexp.MustCompile(`(?m)^(password|kbdinteractive|challengeresponse|keyboardinteractive|skey)authentication yes$`)
 )
 
 // keysOnly: does sshd refuse passwords for everybody? nil: yes. SSHPasswords: no. SSHUnclear: it cannot be said, Detail names
@@ -220,6 +275,10 @@ func (s *System) plainSettings() string {
 		}
 		for _, m := range includeRule.FindAllStringSubmatch(string(b), -1) {
 			for _, w := range strings.Fields(m[1]) {
+				// only names and * are read the same way here and there; sshd knows more ([!a], [[:alpha:]], ? for a byte)
+				if !plainPattern.MatchString(w) {
+					return "Include " + w + ", " + f
+				}
 				if !strings.HasPrefix(w, "/") {
 					w = "/etc/ssh/" + w
 				}

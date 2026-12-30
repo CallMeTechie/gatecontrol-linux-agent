@@ -143,10 +143,16 @@ func (a *app) main(ctx context.Context, args []string) error {
 	cmd, rest := args[0], args[1:]
 	switch cmd {
 	case "enroll":
+		if a.uid == 0 {
+			a.store.ClearPending() // by hand: the page has nothing to finish any more
+		}
 		return a.enroll(ctx, rest)
 	case "status":
 		return a.status(ctx, rest)
 	case "share":
+		if a.uid == 0 {
+			a.store.ClearPending()
+		}
 		return a.share(ctx, rest)
 	case "confirm":
 		return a.confirm(ctx, rest)

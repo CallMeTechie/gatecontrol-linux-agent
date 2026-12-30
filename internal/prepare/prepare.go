@@ -159,8 +159,9 @@ func (s *System) Prepare(ctx context.Context, tmux bool) (r Result, undo func(),
 	ctx = context.WithoutCancel(ctx)
 	undo = func() {}
 	fresh := !s.sshRuns(ctx)
+	var h held
 	if fresh {
-		h, err := s.hold(ctx)
+		h, err = s.hold(ctx)
 		undo = func() { s.undo(ctx, h) }
 		if err != nil {
 			return r, undo, err
@@ -168,6 +169,8 @@ func (s *System) Prepare(ctx context.Context, tmux bool) (r Result, undo func(),
 	}
 	if pkgs := s.missing(true, tmux); len(pkgs) > 0 {
 		if s.family() == deb {
+			// (an installation that was cut off, ours or another one, blocks every new one)
+			_, _ = s.Run(ctx, "dpkg", "--force-confold", "--configure", "-a")
 			if _, err := s.Run(ctx, "apt-get", "update"); err != nil {
 				r.OldLists = true
 			}
@@ -177,7 +180,7 @@ func (s *System) Prepare(ctx context.Context, tmux bool) (r Result, undo func(),
 		}
 	}
 	if fresh {
-		if err := s.startSSH(ctx); err != nil {
+		if err := s.startSSH(ctx, h); err != nil {
 			return r, undo, err
 		}
 		r.FreshSSH = true

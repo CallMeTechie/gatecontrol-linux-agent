@@ -16,6 +16,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/CallMeTechie/gatecontrol-linux-agent/internal/config"
 	"github.com/CallMeTechie/gatecontrol-linux-agent/internal/prepare"
 )
 
@@ -31,6 +32,8 @@ type box struct {
 	errs     map[string]error // step → error, once
 	progress Progress
 	block    chan struct{}
+	pending  *config.Pending
+	inEnroll func()
 }
 
 func (b *box) do(s string, key string) error {
@@ -57,7 +60,16 @@ func (b *box) Prepare(context.Context, bool) (prepare.Result, func(), error) {
 	return prepare.Result{FreshSSH: b.fresh}, func() { b.mu.Lock(); b.undone = true; b.mu.Unlock() }, err
 }
 func (b *box) Probe(_ context.Context, s string) error { return b.do("probe "+s, "probe") }
-func (b *box) Enroll(_ context.Context, s, c, n string) error {
+func (b *box) Enroll(ctx context.Context, s, c, n string) error {
+	if b.left() == nil {
+		return errors.New("nothing noted before the code is used")
+	}
+	if b.inEnroll != nil {
+		b.inEnroll()
+	}
+	if ctx.Err() != nil {
+		return ctx.Err()
+	}
 	err := b.do("enroll "+s+" "+c+" "+n, "enroll")
 	if err == nil {
 		b.mu.Lock()
@@ -66,6 +78,15 @@ func (b *box) Enroll(_ context.Context, s, c, n string) error {
 	}
 	return err
 }
+func (b *box) SavePending(p *config.Pending) error {
+	b.mu.Lock()
+	b.pending = p
+	b.mu.Unlock()
+	return nil
+}
+func (b *box) ClearPending()                                   { b.mu.Lock(); b.pending = nil; b.mu.Unlock() }
+func (b *box) left() *config.Pending                           { b.mu.Lock(); defer b.mu.Unlock(); return b.pending }
+func (b *box) StartService(context.Context)                    { _ = b.do("service", "service") }
 func (b *box) CreateAccount(_ context.Context, n string) error { return b.do("account "+n, "account") }
 func (b *box) ShareSSH(_ context.Context, n string, _ bool) error {
 	return b.do("ssh "+n, "ssh")
@@ -403,6 +424,40 @@ func TestPageEndsInTheMiddle(t *testing.T) {
 	}
 	close(b.block)
 	p.until("done", func(s State) bool { return s.Phase == PhaseDone })
+}
+
+// A stop while the code is redeemed waits for the share; a stop later, or a power failure, is made up for the next time.
+func TestCutOffAfterTheCode(t *testing.T) {
+	ctx, stop := context.WithCancel(context.Background())
+	b := &box{inEnroll: stop}
+	h := NewHelper(b, slog.Default(), "de", -1, time.Now())
+	h.Tick = time.Millisecond
+	if err := h.connect(ctx, order(nil)); err != nil {
+		t.Fatal(err)
+	}
+	h.Wait()
+	if p := b.left(); !strings.HasSuffix(b.all(), "| ssh demo") || p == nil || !p.Shared {
+		t.Fatalf("%s %+v", b.all(), p)
+	}
+
+	// cut off between the code and the share
+	b = &box{enrolled: true, progress: Progress{Connected: true, Registered: true}, pending: &config.Pending{Server: "https://gate.example.com", Name: "werkstatt", Account: NewAccount, Tmux: true}}
+	r := start(t, b)
+	r.h.Resume(context.Background(), b.left())
+	p := r.browser().in()
+	s := p.until("done", func(s State) bool { return s.Phase == PhaseDone })
+	if b.all() != "service | account gcwartung | ssh gcwartung" || s.Result.Name != "werkstatt" || !s.SignedIn || b.left() != nil {
+		t.Fatalf("%s %+v %+v", b.all(), s.Result, b.left())
+	}
+	// only the tunnel was missing: nothing is shared a second time
+	b = &box{enrolled: true, progress: Progress{Connected: true, Registered: true}, pending: &config.Pending{Server: "https://gate.example.com", Name: "werkstatt", Account: "demo", Shared: true}}
+	h = NewHelper(b, slog.Default(), "de", -1, time.Now())
+	h.Tick = time.Millisecond
+	h.Resume(context.Background(), b.left())
+	h.Wait()
+	if b.all() != "service" || !h.Done() {
+		t.Fatal(b.all())
+	}
 }
 
 func TestProblemsHaveWords(t *testing.T) {

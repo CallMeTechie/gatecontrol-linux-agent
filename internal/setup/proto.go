@@ -110,6 +110,8 @@ type Info struct {
 	Accounts []Account `json:"accounts"`
 	Desktop  string    `json:"desktop"` // the desktop server found, "" none
 	Until    time.Time `json:"until"`
+	// AnyAccount: nobody knows who called, so the page cannot be kept to one account of this computer
+	AnyAccount bool `json:"anyAccount"`
 }
 
 // Probe asks an address whether it is GateControl.

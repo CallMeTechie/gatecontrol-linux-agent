@@ -4,7 +4,7 @@
 //	bootmock <listen :port> <wg port> <cert.pem> <key.pem>
 //
 // GET /vpn answers what the agent reported about its tunnel last: "connected", or the problem. The code 9999-9999-9999-9999 is
-// refused, every other one works. BOOTMOCK_NO_WG=1: no hub, where the kernel has no WireGuard.
+// refused, 8888-8888-8888-8888 takes four seconds, every other one works. BOOTMOCK_NO_WG=1: no hub, where the kernel has no WireGuard.
 package main
 
 import (
@@ -139,6 +139,9 @@ func main() {
 			w.WriteHeader(http.StatusBadRequest)
 			answer(w, map[string]any{"ok": false, "error": "invalid_or_expired"})
 			return
+		}
+		if b.Code == "8888-8888-8888-8888" {
+			time.Sleep(4 * time.Second)
 		}
 		answer(w, map[string]any{"ok": true, "token": "gc_example", "peerId": 1, "peerName": "appserver", "config": conf, "hash": "1", "scopes": []string{"client"},
 			"vpn": map[string]string{"subnet": "10.98.0.0/24", "gateway": "10.98.0.1"}})

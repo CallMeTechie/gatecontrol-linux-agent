@@ -10,6 +10,7 @@ const TEXTS = {
     other_admin: 'Hat Administratorrechte.', other: 'Ohne Administratorrechte.', new_title: 'Neues Konto anlegen', new_text: (n) => `„${n}“, ohne Administratorrechte.`,
     tmux: 'Sitzungen laufen weiter', tmux_sub: 'Auch wenn die Verbindung abreißt', desktop: 'Desktop freigeben', desktop_sub: 'Bildschirm aus der Ferne sehen',
     desktop_none: 'Geht hier nicht, es läuft kein Programm dafür', next: 'Weiter',
+    any: 'Es ließ sich nicht feststellen, welches Konto diese Seite geöffnet hat. Gib den Link niemandem, auch andere Konten dieses Rechners könnten ihn benutzen.',
     connect: 'Mit deinem GateControl verbinden', server: 'Adresse von GateControl', found: 'Gefunden', code: 'Code aus GateControl',
     code_help: 'Den Code bekommst du in GateControl unter Fernzugriff, Gerät hinzufügen, Linux-Gerät mit Agent. Er gilt 10 Minuten.', back: 'Zurück', go: 'Verbinden',
     working: 'Wird verbunden', failed: 'Die Verbindung kommt nicht zustande', stays: 'Der Rechner bleibt angemeldet. Es geht weiter, sobald das behoben ist.',
@@ -17,7 +18,7 @@ const TEXTS = {
     done: 'Fertig, der Rechner ist verbunden', done_sub: 'Alles Weitere machst du in GateControl.', r_name: 'Name', r_account: 'Terminal', r_desktop: 'Desktop', r_open: 'Verbinden',
     account_is: (n) => `Konto ${n}`, shared: 'freigegeben', not_shared: 'nicht freigegeben', code_only: 'nur mit Code von diesem Rechner (sudo gatecontrol-agent code)',
     open: 'In GateControl öffnen', closes: 'Diese Seite schließt sich jetzt und ist danach nicht mehr erreichbar.',
-    closed: 'Diese Seite ist zu', closed_text: 'Sie ist schon in einem anderen Fenster offen, oder der Link wurde schon benutzt. Öffne „GateControl einrichten“ noch einmal aus dem Menü oder mit: sudo gatecontrol-agent setup',
+    closed: 'Diese Seite ist zu', closed_text: 'Sie ist schon in einem anderen Fenster offen, oder der Link wurde schon benutzt. War das nicht dein Fenster, verbinde nichts und starte neu: „GateControl einrichten“ im Menü oder sudo gatecontrol-agent setup. Das andere Fenster ist dann zu.',
     gone: 'Diese Seite ist geschlossen', gone_text: 'Die Zeit ist um, oder der Rechner wurde neu gestartet. Öffne „GateControl einrichten“ noch einmal aus dem Menü oder mit: sudo gatecontrol-agent setup',
   },
   en: {
@@ -28,6 +29,7 @@ const TEXTS = {
     other_admin: 'Has administrator rights.', other: 'Without administrator rights.', new_title: 'Create a new account', new_text: (n) => `“${n}”, without administrator rights.`,
     tmux: 'Sessions keep running', tmux_sub: 'Even when the connection breaks', desktop: 'Share the desktop', desktop_sub: 'See the screen from elsewhere',
     desktop_none: 'Not possible here, no program for it is running', next: 'Next',
+    any: 'It is not known which account opened this page. Give the link to nobody, other accounts of this computer could use it too.',
     connect: 'Connect to your GateControl', server: 'Address of GateControl', found: 'Found', code: 'Code from GateControl',
     code_help: 'You get the code in GateControl under Remote access, Add device, Linux device with agent. It is valid for 10 minutes.', back: 'Back', go: 'Connect',
     working: 'Connecting', failed: 'The connection does not come about', stays: 'The computer stays signed in. It goes on as soon as this is solved.',
@@ -35,7 +37,7 @@ const TEXTS = {
     done: 'Done, the computer is connected', done_sub: 'You do everything else in GateControl.', r_name: 'Name', r_account: 'Terminal', r_desktop: 'Desktop', r_open: 'Connect',
     account_is: (n) => `Account ${n}`, shared: 'shared', not_shared: 'not shared', code_only: 'only with a code of this computer (sudo gatecontrol-agent code)',
     open: 'Open in GateControl', closes: 'This page closes now and cannot be reached afterwards.',
-    closed: 'This page is closed', closed_text: 'It is open in another window already, or the link was used. Open “Set up GateControl” once more from the menu or with: sudo gatecontrol-agent setup',
+    closed: 'This page is closed', closed_text: 'It is open in another window already, or the link was used. If that was not your window, connect nothing and start anew: “Set up GateControl” in the menu or sudo gatecontrol-agent setup. The other window is closed then.',
     gone: 'This page is closed', gone_text: 'The time is up, or the computer was restarted. Open “Set up GateControl” once more from the menu or with: sudo gatecontrol-agent setup',
   },
 };

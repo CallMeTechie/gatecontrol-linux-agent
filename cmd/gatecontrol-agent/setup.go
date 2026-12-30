@@ -51,6 +51,7 @@ type setupAnswer struct {
 	URL       string `json:"url,omitempty"`       // the page
 	Connected string `json:"connected,omitempty"` // connected already, with this GateControl
 	Until     string `json:"until,omitempty"`
+	Any       bool   `json:"any,omitempty"` // not kept to one account
 }
 
 type linkArgs struct {
@@ -85,6 +86,11 @@ func (a *app) setup(ctx context.Context, args []string) error {
 	}
 	fmt.Fprintln(a.out, a.t("Öffne diese Adresse im Browser auf diesem Rechner:", "Open this address in the browser of this computer:"))
 	fmt.Fprintln(a.out, "\n  "+r.URL+"\n")
+	if r.Any {
+		fmt.Fprintln(a.out, a.t("Sie gilt einmal und bis "+r.Until+" Uhr. Es ließ sich nicht feststellen, wer du bist: Auch andere Konten dieses Rechners könnten sie benutzen. Gib sie niemandem.",
+			"It works once and until "+r.Until+". It is not known who you are: other accounts of this computer could use it too. Give it to nobody."))
+		return nil
+	}
 	fmt.Fprintln(a.out, a.t("Sie gilt einmal, nur für dein Konto und bis "+r.Until+" Uhr. Von anderen Geräten ist sie nicht erreichbar.",
 		"It works once, only for your account and until "+r.Until+". Other devices cannot reach it."))
 	return nil
@@ -104,19 +110,17 @@ func callingUID(getenv func(string) string, loginuid []byte) int {
 }
 
 func (a *app) setupAsRoot(ctx context.Context) (*setupAnswer, error) {
-	if _, err := a.store.LoadToken(); err == nil {
-		r := &setupAnswer{Connected: "GateControl"}
-		if cfg, err := a.store.LoadAgent(); err == nil {
-			r.Connected = cfg.Server
-		}
-		// the page of the run that connected it may still be open: then it goes on there
-		if cur, err := a.setupLink(ctx); err == nil && cur.URL != "" {
-			return cur, nil
-		}
-		return r, nil
-	}
+	// a page that is open goes on with what it does
 	if r, err := a.setupLink(ctx); err == nil {
 		return r, nil
+	}
+	// (cut off after signing in: a page opens once more and goes on from there)
+	if a.store.Enrolled() && !a.unfinished(ctx) {
+		cfg, err := a.store.LoadAgent()
+		if err != nil {
+			return nil, fail(exitNotEnrolled, err.Error())
+		}
+		return &setupAnswer{Connected: cfg.Server}, nil
 	}
 	if fi, err := os.Stat("/run/systemd/system"); err != nil || !fi.IsDir() {
 		return nil, fail(exitUsage, a.t("Hier läuft kein systemd. Der Agent braucht es.", "systemd is not running here. The agent needs it."))
@@ -141,6 +145,20 @@ func (a *app) setupAsRoot(ctx context.Context) (*setupAnswer, error) {
 		}
 		time.Sleep(200 * time.Millisecond)
 	}
+}
+
+// unfinished: the page signed the computer in, but did not get to the end.
+func (a *app) unfinished(ctx context.Context) bool {
+	p, err := a.store.LoadPending()
+	if err != nil || p == nil {
+		return false
+	}
+	m := &machine{app: *a}
+	if s, err := m.Progress(ctx); p.Shared && err == nil && s.Connected && s.Registered {
+		a.store.ClearPending() // the tunnel came by itself in the meantime
+		return false
+	}
+	return true
 }
 
 func (a *app) setupLink(ctx context.Context) (*setupAnswer, error) {
@@ -182,8 +200,13 @@ func (a *app) setupHelper(ctx context.Context, args []string) error {
 	}
 	fs := flag.NewFlagSet("setup-helper", flag.ContinueOnError)
 	lang := fs.String("lang", "en", "de | en")
+	release := fs.Bool("release", false, "only take back what a run that was cut off left at SSH (the package goes)")
 	if err := fs.Parse(args); err != nil {
 		return fail(exitUsage, "")
+	}
+	prepare.Host().Recover(ctx)
+	if *release {
+		return nil
 	}
 	log := logx.New(a.errw, levelOf(os.Getenv("GATECONTROL_AGENT_LOG")), os.Getenv("JOURNAL_STREAM") != "")
 	self, err := os.Executable()
@@ -214,6 +237,12 @@ func (a *app) setupHelper(ctx context.Context, args []string) error {
 		return err
 	}
 	gone := make(chan struct{})
+	if a.store.Enrolled() {
+		if p, err := a.store.LoadPending(); err == nil && p != nil {
+			log.Info("going on with a set-up that was cut off", "shared", p.Shared)
+			h.Resume(workCtx, p)
+		}
+	}
 	go func() { h.Serve(workCtx, out, in); close(gone) }()
 
 	ctlCtx, stopCtl := context.WithCancel(ctx)
@@ -227,7 +256,7 @@ func (a *app) setupHelper(ctx context.Context, args []string) error {
 			ctx, cancel := context.WithTimeout(ctx, 15*time.Second)
 			defer cancel()
 			u, err := h.Link(ctx, l.UID, l.Lang)
-			return setupAnswer{URL: u, Until: until.Format("15:04")}, err
+			return setupAnswer{URL: u, Until: until.Format("15:04"), Any: l.UID < 0}, err
 		})
 		if err != nil {
 			log.Error("set-up socket", "err", err)
@@ -375,12 +404,19 @@ func (m *machine) quiet(in string, f func(a *app) error) error {
 	return &setup.Coded{Code: "failed", Detail: err.Error()}
 }
 
-func (m *machine) Enrolled() bool   { _, err := m.app.store.LoadToken(); return err == nil }
+func (m *machine) Enrolled() bool   { return m.app.store.Enrolled() }
 func (m *machine) Hostname() string { return m.app.sys.Hostname() }
 func (m *machine) Version() string  { return version.Version }
 func (m *machine) Desktop() string  { return m.app.sys.Detect().DesktopOf("", 0).Kind }
 func (m *machine) Check() error     { return m.sys.Check() }
 func (m *machine) Firewall() bool   { return m.app.sys.Detect().UFWActive() }
+
+func (m *machine) SavePending(p *config.Pending) error { return m.app.store.SavePending(p) }
+func (m *machine) ClearPending()                       { m.app.store.ClearPending() }
+
+func (m *machine) StartService(ctx context.Context) {
+	_ = m.app.sys.Systemctl(ctx, "enable", "--now", "gatecontrol-agent.service")
+}
 
 func (m *machine) Accounts(uid int) []setup.Account {
 	f, err := os.Open("/etc/passwd")

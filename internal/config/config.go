@@ -5,6 +5,7 @@
 //	/var/lib/gatecontrol-agent/wg.json    WireGuard: private key, address, peer, hash       gatecontrol 0600
 //	/var/lib/gatecontrol-agent/state.json device id, peer id, last report (no secret)       gatecontrol 0600
 //	/etc/gatecontrol-agent/ssh-accounts   accounts the SSH line may go to (sudo … ssh allow) root:gatecontrol 0640
+//	/etc/gatecontrol-agent/setup.json     what the set-up page still has to do after signing in (no secret) root 0600
 //	/var/lib/gatecontrol-agent/ssh.want   the service's SSH wish for the root helper          gatecontrol 0640
 //	/var/lib/gatecontrol-agent/ssh.apply  flag: the helper should apply the wish (path unit) gatecontrol 0600
 //	/var/lib/gatecontrol-agent/ssh.status what the helper wrote (no secret)                  root 0644
@@ -52,6 +53,9 @@ func (p Paths) Socket() string    { return filepath.Join(p.Run, "agent.sock") }
 
 // SSHAccounts is the local list of accounts GateControl's SSH line may go to (root only).
 func (p Paths) SSHAccounts() string { return filepath.Join(p.Etc, "ssh-accounts") }
+
+// SetupFile is the rest of a set-up that was cut off after signing in (root only).
+func (p Paths) SetupFile() string { return filepath.Join(p.Etc, "setup.json") }
 
 // SSHWant is the wish of the service for the root helper.
 func (p Paths) SSHWant() string { return filepath.Join(p.State, "ssh.want") }
@@ -338,11 +342,49 @@ func (s Store) LoadState() (*State, error) {
 // SaveState writes state.json (0600).
 func (s Store) SaveState(st *State) error { return writeJSON(s.P.StateFile(), st, 0o600) }
 
+// Pending is setup.json: what was chosen on the set-up page. It is written before the code is redeemed and goes when the
+// computer is connected, so a set-up that was cut off in between (a power failure, a stop) goes on where it was.
+type Pending struct {
+	Server  string `json:"server"`
+	Name    string `json:"name"`
+	Account string `json:"account"`
+	Tmux    bool   `json:"tmux"`
+	Desktop bool   `json:"desktop"`
+	Shared  bool   `json:"shared"` // only the tunnel is still awaited
+}
+
+// LoadPending reads setup.json (nil: nothing is left to do).
+func (s Store) LoadPending() (*Pending, error) {
+	p := &Pending{}
+	if err := readJSON(s.P.SetupFile(), p); err != nil {
+		if errors.Is(err, os.ErrNotExist) {
+			return nil, nil
+		}
+		return nil, err
+	}
+	return p, nil
+}
+
+// SavePending writes setup.json (0600, root).
+func (s Store) SavePending(p *Pending) error { return writeJSON(s.P.SetupFile(), p, 0o600) }
+
+// ClearPending removes setup.json.
+func (s Store) ClearPending() { _ = os.Remove(s.P.SetupFile()) }
+
+// Enrolled: signed in, with the settings that belong to it.
+func (s Store) Enrolled() bool {
+	if _, err := s.LoadToken(); err != nil {
+		return false
+	}
+	_, err := s.LoadAgent()
+	return !errors.Is(err, ErrNotEnrolled)
+}
+
 // RemoveAll removes token, wg.json, state.json, agent.json and the SSH wish and status (the local list of
 // accounts stays: it is the decision of the machine's administrator).
 func (s Store) RemoveAll() error {
 	var errs []error
-	for _, f := range []string{s.P.TokenFile(), s.P.WGFile(), s.P.StateFile(), s.P.AgentFile(), s.P.SSHAccounts(), s.P.SSHWant(), s.P.SSHApply(), s.P.SSHStatus()} {
+	for _, f := range []string{s.P.TokenFile(), s.P.WGFile(), s.P.StateFile(), s.P.AgentFile(), s.P.SetupFile(), s.P.SSHAccounts(), s.P.SSHWant(), s.P.SSHApply(), s.P.SSHStatus()} {
 		if err := os.Remove(f); err != nil && !errors.Is(err, os.ErrNotExist) {
 			errs = append(errs, err)
 		}
