@@ -134,8 +134,9 @@ function open(lang = 'de') {
     await t('form', () => fetch(b + '/api/connect', { method: 'POST', mode: 'no-cors', credentials: 'include', headers: { 'Content-Type': 'text/plain' }, body: JSON.stringify({ name: 'x', account: 'demo', server: 'gate.example.com', code: '1111-1111-1111-1111' }) }));
     return out;
   }, base);
+  step('no cookie that other programs on 127.0.0.1 would get', !(await mine.context().cookies()).length);
   step('a foreign page reads nothing', got.read === 'refused' && got.readHeader === 'refused' && got.frame === 'closed' && got.window === 'closed', JSON.stringify(got));
-  step('a foreign page changes nothing', got.write === 'refused' && await mine.evaluate(async () => (await (await fetch('/api/state', { headers: { 'X-GateControl-Setup': '1' } })).json()).data.phase) === 'idle', JSON.stringify(got));
+  step('a foreign page changes nothing', got.write === 'refused' && await mine.evaluate(async () => (await (await fetch('/api/state', { headers: { 'X-GateControl-Setup': sessionStorage.getItem('session') } })).json()).data.phase) === 'idle', JSON.stringify(got));
   evil.close();
   s.stop();
   await see(mine, 'Was soll');

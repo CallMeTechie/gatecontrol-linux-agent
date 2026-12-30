@@ -9,8 +9,6 @@ import (
 	"log/slog"
 	"net"
 	"net/http"
-	"net/http/cookiejar"
-	"net/url"
 	"os"
 	"regexp"
 	"strings"
@@ -125,13 +123,13 @@ func (r *rig) link(uid int) {
 }
 
 type browser struct {
-	r *rig
-	c *http.Client
+	r       *rig
+	c       *http.Client
+	session string
 }
 
 func (r *rig) browser() *browser {
-	jar, _ := cookiejar.New(nil)
-	return &browser{r, &http.Client{Jar: jar, Timeout: 5 * time.Second, Transport: &http.Transport{DisableKeepAlives: true}}}
+	return &browser{r, &http.Client{Timeout: 5 * time.Second, Transport: &http.Transport{DisableKeepAlives: true}}, "none"}
 }
 
 // do sends what the page sends; change bends it.
@@ -143,7 +141,7 @@ func (b *browser) do(method, path string, body any, change func(*http.Request)) 
 		rd = bytes.NewReader(j)
 	}
 	req, _ := http.NewRequest(method, b.r.base+path, rd)
-	req.Header.Set(ownHeader, "1")
+	req.Header.Set(ownHeader, b.session)
 	if method == http.MethodPost {
 		req.Header.Set("Origin", b.r.base)
 		req.Header.Set("Content-Type", "application/json")
@@ -163,9 +161,11 @@ func (b *browser) do(method, path string, body any, change func(*http.Request)) 
 
 func (b *browser) in() *browser {
 	b.r.t.Helper()
-	if s, _, _ := b.do("POST", "/api/open", map[string]string{"key": b.r.key}, nil); s != 200 {
-		b.r.t.Fatalf("not let in: %d", s)
+	s, m, h := b.do("POST", "/api/open", map[string]string{"key": b.r.key}, nil)
+	if s != 200 || len(h.Values("Set-Cookie")) > 0 {
+		b.r.t.Fatalf("not let in: %d %v", s, h)
 	}
+	b.session = m["data"].(map[string]any)["session"].(string)
 	return b
 }
 
@@ -284,9 +284,7 @@ func TestOneBrowser(t *testing.T) {
 	if s, _, _ := second.do("GET", "/api/state", nil, nil); s != 401 {
 		t.Fatal("without a session", s)
 	}
-	jar := second.c.Jar
-	u, _ := url.Parse(r.base)
-	jar.SetCookies(u, []*http.Cookie{{Name: "gcsetup" + u.Port(), Value: strings.Repeat("0", 64)}})
+	second.session = strings.Repeat("0", 64)
 	if s, _, _ := second.do("GET", "/api/state", nil, nil); s != 401 {
 		t.Fatal("a made up session", s)
 	}

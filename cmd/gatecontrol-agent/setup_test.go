@@ -5,8 +5,6 @@ import (
 	"errors"
 	"net/http"
 	"net/http/httptest"
-	"os"
-	"path/filepath"
 	"slices"
 	"strings"
 	"testing"
@@ -64,7 +62,6 @@ func TestAccountsFor(t *testing.T) {
 }
 
 func TestCallingUID(t *testing.T) {
-	f := filepath.Join(t.TempDir(), "loginuid")
 	env := func(m map[string]string) func(string) string { return func(k string) string { return m[k] } }
 	for _, c := range []struct {
 		env      map[string]string
@@ -77,14 +74,11 @@ func TestCallingUID(t *testing.T) {
 		{nil, "0", 0},
 		{nil, "4294967295", -1}, // nobody signed in
 	} {
-		if err := os.WriteFile(f, []byte(c.loginuid), 0o600); err != nil {
-			t.Fatal(err)
-		}
-		if got := callingUID(env(c.env), f); got != c.want {
+		if got := callingUID(env(c.env), []byte(c.loginuid)); got != c.want {
 			t.Errorf("%v: %d", c, got)
 		}
 	}
-	if callingUID(env(nil), f+"x") != -1 {
+	if callingUID(env(nil), nil) != -1 {
 		t.Error("no such file")
 	}
 }
@@ -157,5 +151,29 @@ func TestProbeAndNetworkCode(t *testing.T) {
 	s.Close()
 	if got := api.NetworkCode(api.Probe(ctx, s.URL)); got != "unreachable" {
 		t.Errorf("nobody there: %s", got)
+	}
+}
+
+func TestBrowserAddress(t *testing.T) {
+	key := strings.Repeat("0a", 32)
+	for _, c := range []struct {
+		in   setupAnswer
+		want string
+	}{
+		{setupAnswer{URL: "http://127.0.0.1:41234/#" + key}, "http://127.0.0.1:41234/#" + key},
+		{setupAnswer{Connected: "https://gate.example.com"}, "https://gate.example.com/plugins/gatecontrol-remote"},
+		{setupAnswer{Connected: "GateControl"}, "https://GateControl/plugins/gatecontrol-remote"},
+		{setupAnswer{URL: "http://127.0.0.1:41234/#" + key + "x"}, ""},
+		{setupAnswer{URL: "http://127.0.0.1/#" + key}, ""},
+		{setupAnswer{URL: "http://127.0.0.1.example.net:1/#" + key}, ""},
+		{setupAnswer{URL: "http://127.0.0.1:1@example.net/#" + key}, ""},
+		{setupAnswer{URL: "file:///etc/passwd"}, ""},
+		{setupAnswer{URL: "--help"}, ""},
+		{setupAnswer{Connected: "javascript://x"}, ""},
+		{setupAnswer{Connected: "https://gate.example.com/x"}, ""},
+	} {
+		if got, ok := browserAddress(c.in); ok != (c.want != "") || (ok && got != c.want) {
+			t.Errorf("%+v: %q %v", c.in, got, ok)
+		}
 	}
 }

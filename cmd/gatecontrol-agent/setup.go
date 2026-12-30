@@ -4,11 +4,13 @@ import (
 	"bufio"
 	"bytes"
 	"context"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"flag"
 	"fmt"
 	"io"
+	"net/url"
 	"os"
 	"os/exec"
 	"os/user"
@@ -21,6 +23,7 @@ import (
 
 	"github.com/CallMeTechie/gatecontrol-linux-agent/internal/agent"
 	"github.com/CallMeTechie/gatecontrol-linux-agent/internal/api"
+	"github.com/CallMeTechie/gatecontrol-linux-agent/internal/config"
 	"github.com/CallMeTechie/gatecontrol-linux-agent/internal/ctl"
 	"github.com/CallMeTechie/gatecontrol-linux-agent/internal/logx"
 	"github.com/CallMeTechie/gatecontrol-linux-agent/internal/prepare"
@@ -88,16 +91,14 @@ func (a *app) setup(ctx context.Context, args []string) error {
 }
 
 // person who called: polkit and sudo name it, else the account that signed in (su -). -1: not known.
-func callingUID(getenv func(string) string, loginuid string) int {
+func callingUID(getenv func(string) string, loginuid []byte) int {
 	for _, k := range []string{"PKEXEC_UID", "SUDO_UID"} {
 		if n, err := strconv.ParseUint(getenv(k), 10, 31); err == nil {
 			return int(n)
 		}
 	}
-	if b, err := os.ReadFile(loginuid); err == nil { // #nosec G304 -- /proc/self/loginuid
-		if n, err := strconv.ParseUint(strings.TrimSpace(string(b)), 10, 31); err == nil {
-			return int(n)
-		}
+	if n, err := strconv.ParseUint(strings.TrimSpace(string(loginuid)), 10, 31); err == nil {
+		return int(n)
 	}
 	return -1
 }
@@ -144,7 +145,8 @@ func (a *app) setupAsRoot(ctx context.Context) (*setupAnswer, error) {
 
 func (a *app) setupLink(ctx context.Context) (*setupAnswer, error) {
 	var r setupAnswer
-	err := ctl.Call(ctx, setupSocket(), "link", linkArgs{UID: callingUID(os.Getenv, "/proc/self/loginuid"), Lang: a.lang}, &r)
+	loginuid, _ := os.ReadFile("/proc/self/loginuid")
+	err := ctl.Call(ctx, setupSocket(), "link", linkArgs{UID: callingUID(os.Getenv, loginuid), Lang: a.lang}, &r)
 	return &r, err
 }
 
@@ -299,23 +301,43 @@ func (a *app) setupAsPerson(ctx context.Context) error {
 	if err := json.Unmarshal(out, &r); err != nil {
 		return err
 	}
-	page := r.URL
-	if page == "" {
-		page = r.Connected + setup.PluginPage // connected already: there is nothing to set up here any more
-	}
-	if !strings.HasPrefix(page, "http://127.0.0.1:") && !strings.HasPrefix(page, "https://") {
+	page, ok := browserAddress(r)
+	if !ok {
 		return fail(exitUsage, "")
 	}
 	for _, b := range [][]string{{"xdg-open"}, {"gio", "open"}, {"x-www-browser"}} {
 		if !have(b[0]) {
 			continue
 		}
-		if err := exec.CommandContext(ctx, b[0], append(b[1:], page)...).Run(); err == nil { // #nosec G204 -- fixed programs, the page of the helper
+		cmd := exec.CommandContext(ctx, b[0], append(b[1:], page)...) // #nosec G204 -- fixed programs, an address put together from checked parts
+		if err := cmd.Run(); err == nil {
 			return nil
 		}
 	}
 	fmt.Fprintln(a.out, page)
 	return a.tell(ctx, a.t("Es wurde kein Browser gefunden.", "No browser was found."))
+}
+
+// browserAddress puts the address together anew from its checked parts: the page on 127.0.0.1, or, when the computer is
+// connected already (there is nothing to set up here any more), GateControl.
+func browserAddress(r setupAnswer) (string, bool) {
+	if r.URL == "" {
+		server, err := config.NormalizeServer(r.Connected)
+		return server + setup.PluginPage, err == nil
+	}
+	u, err := url.Parse(r.URL)
+	if err != nil || u.Scheme != "http" || u.Hostname() != "127.0.0.1" {
+		return "", false
+	}
+	port, err := strconv.ParseUint(u.Port(), 10, 16)
+	if err != nil || port == 0 {
+		return "", false
+	}
+	key, err := hex.DecodeString(u.Fragment)
+	if err != nil || len(key) != 32 {
+		return "", false
+	}
+	return fmt.Sprintf("http://127.0.0.1:%d/#%x", port, key), true
 }
 
 // tell a person who started it from the menu and sees no console.

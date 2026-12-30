@@ -26,8 +26,10 @@
   $('copy-text').textContent = L.copy;
 
   // ── the agent ──
+  // kept for this tab and this address with its port only: a reload goes on
+  let session = sessionStorage.getItem('session');
   async function api(path, body) {
-    const o = { headers: { 'X-GateControl-Setup': '1' }, cache: 'no-store', credentials: 'same-origin' };
+    const o = { headers: { 'X-GateControl-Setup': session || 'none' }, cache: 'no-store', credentials: 'omit' };
     if (body) { o.method = 'POST'; o.headers['Content-Type'] = 'application/json'; o.body = JSON.stringify(body); }
     let r;
     try { r = await (await fetch('/api/' + path, o)).json(); } catch { throw new Error('gone'); }
@@ -179,6 +181,7 @@
     $('notes').replaceChildren(...(r.notes || []).map((n) => { const i = el('span', {}, icon('info')); i.dataset.icon = 'info'; return el('div', { className: 'note' }, i, el('span', { textContent: n })); }));
     if (r.url.startsWith('https://')) $('link').href = r.url; else $('link').hidden = true;
     $('code').value = '';
+    sessionStorage.clear();
     show('done', 3);
   }
 
@@ -187,7 +190,9 @@
     // the key does not stay in the address or the history
     if (key) history.replaceState(null, '', '/');
     try {
-      if (key) await api('open', { key }).catch((e) => { if (e.message !== 'closed') throw e; }); // (used by this browser already: the cookie decides)
+      if (key) {
+        try { session = (await api('open', { key })).session; sessionStorage.setItem('session', session); } catch (e) { if (e.message !== 'closed') throw e; } // (used by this tab already: its session decides)
+      }
       info = await api('info');
       fill();
       draw(await api('state'));

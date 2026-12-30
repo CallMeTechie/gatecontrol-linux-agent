@@ -38,7 +38,8 @@ var static = map[string][2]string{
 const policy = "default-src 'none'; script-src 'self'; style-src 'self'; font-src 'self'; img-src 'self'; connect-src 'self'; " +
 	"base-uri 'none'; form-action 'none'; frame-ancestors 'none'"
 
-// own header of the page: a foreign page cannot send it without being asked for permission, which is never given
+// own header of the page: a foreign page cannot send it without being asked for permission, which is never given. It carries
+// the session. (No cookie: those of 127.0.0.1 go to every port, so to every other program with a page on this computer.)
 const ownHeader = "X-GateControl-Setup"
 
 type web struct {
@@ -189,7 +190,7 @@ func (w *web) ServeHTTP(rw http.ResponseWriter, r *http.Request) {
 		w.static(rw, r)
 		return
 	}
-	if site := r.Header.Get("Sec-Fetch-Site"); r.Header.Get(ownHeader) != "1" || (site != "" && site != "same-origin") {
+	if site := r.Header.Get("Sec-Fetch-Site"); r.Header.Get(ownHeader) == "" || (site != "" && site != "same-origin") {
 		answer(rw, http.StatusForbidden, "foreign", nil)
 		return
 	}
@@ -243,8 +244,6 @@ func answer(rw http.ResponseWriter, status int, code string, data json.RawMessag
 	}{code == "", code, data})
 }
 
-func (w *web) cookie() string { return "gcsetup" + w.host[strings.IndexByte(w.host, ':')+1:] }
-
 func (w *web) api(rw http.ResponseWriter, r *http.Request) {
 	var body json.RawMessage
 	if r.Method == http.MethodPost {
@@ -287,7 +286,7 @@ func (w *web) api(rw http.ResponseWriter, r *http.Request) {
 	}
 }
 
-// login takes the key. It works once.
+// login trades the key for a session. It works once.
 func (w *web) login(rw http.ResponseWriter, body []byte) {
 	var b struct {
 		Key string `json:"key"`
@@ -307,18 +306,14 @@ func (w *web) login(rw http.ResponseWriter, body []byte) {
 		answer(rw, http.StatusUnauthorized, "closed", nil)
 		return
 	}
-	http.SetCookie(rw, &http.Cookie{Name: w.cookie(), Value: id, Path: "/", HttpOnly: true, SameSite: http.SameSiteStrictMode}) // #nosec G124 -- http on 127.0.0.1, Secure is not possible
-	answer(rw, http.StatusOK, "", nil)
+	data, _ := json.Marshal(map[string]string{"session": id})
+	answer(rw, http.StatusOK, "", data)
 }
 
 func (w *web) inside(r *http.Request) bool {
-	c, err := r.Cookie(w.cookie())
-	if err != nil {
-		return false
-	}
 	w.mu.Lock()
 	defer w.mu.Unlock()
-	return w.session != "" && subtle.ConstantTimeCompare([]byte(c.Value), []byte(w.session)) == 1
+	return w.session != "" && subtle.ConstantTimeCompare([]byte(r.Header.Get(ownHeader)), []byte(w.session)) == 1
 }
 
 // token: 256 random bits.
