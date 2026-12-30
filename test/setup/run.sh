@@ -227,7 +227,7 @@ until_ok 60 'the code is on its way' step_runs code
 before=$SECONDS
 docker stop -t 100 "$box" >/dev/null
 echo "the shutdown took $((SECONDS - before)) s"
-[ $((SECONDS - before)) -lt 60 ] || fail 'the shutdown hangs'
+[ $((SECONDS - before)) -lt 30 ] && [ "$(docker inspect -f '{{.State.ExitCode}}' "$box")" != 137 ] || fail 'the shutdown hangs'
 docker start "$box" >/dev/null
 until_ok 90 'the computer runs' booted
 no_page 'after the shutdown'

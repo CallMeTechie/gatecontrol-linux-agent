@@ -37,6 +37,7 @@ const ServiceAccount = sshkeys.ServiceAccount
 type system interface {
 	ServiceUser() (uid, gid int, ok bool)
 	Systemctl(ctx context.Context, args ...string) error
+	ShuttingDown(ctx context.Context) bool
 	InstallTmux(ctx context.Context) error
 	Hostname() string
 	Detect() *detect.System
@@ -61,6 +62,12 @@ func (hostSystem) Systemctl(ctx context.Context, args ...string) error {
 	cmd := exec.CommandContext(ctx, "systemctl", args...) // #nosec G204 -- fixed program, fixed arguments
 	cmd.Stdout, cmd.Stderr = io.Discard, io.Discard
 	return cmd.Run()
+}
+
+// ShuttingDown: the computer is on its way down, nothing may be started any more.
+func (hostSystem) ShuttingDown(ctx context.Context) bool {
+	out, _ := exec.CommandContext(ctx, "systemctl", "is-system-running").Output()
+	return strings.TrimSpace(string(out)) == "stopping"
 }
 
 func (hostSystem) InstallTmux(ctx context.Context) error {
@@ -313,11 +320,12 @@ func (a *app) enroll(ctx context.Context, args []string) error {
 
 // startService now and with every start of the computer. The unit waits for network-online.target, which is right when the computer
 // starts. Here the network just answered, and that target may take two minutes (systemd-networkd-wait-online next to another
-// network service) or, while the computer shuts down, never come: the job does not wait for it.
+// network service): the job does not wait for it. That also takes away what keeps a service from starting while the computer
+// shuts down, so this asks.
 func (a *app) startService(ctx context.Context, verb string) {
 	ctx, cancel := context.WithTimeout(ctx, 30*time.Second)
 	defer cancel()
-	if a.sys.Systemctl(ctx, "enable", "gatecontrol-agent.service") == nil {
+	if a.sys.Systemctl(ctx, "enable", "gatecontrol-agent.service") == nil && !a.sys.ShuttingDown(ctx) {
 		_ = a.sys.Systemctl(ctx, verb, "--job-mode=ignore-dependencies", "gatecontrol-agent.service")
 	}
 }

@@ -216,3 +216,33 @@ func TestUnfinished(t *testing.T) {
 		t.Error("after unenroll")
 	}
 }
+
+type downSys struct {
+	hostSystem
+	down  bool
+	calls []string
+}
+
+func (d *downSys) ShuttingDown(context.Context) bool { return d.down }
+func (d *downSys) Systemctl(_ context.Context, args ...string) error {
+	d.calls = append(d.calls, strings.Join(args, " "))
+	return nil
+}
+
+func TestNothingStartsIntoAShutdown(t *testing.T) {
+	a, _, _ := testApp(t, "de", 0)
+	d := &downSys{down: true}
+	a.sys = d
+	a.startService(context.Background(), "restart")
+	if len(d.calls) != 1 || d.calls[0] != "enable gatecontrol-agent.service" { // with the next start of the computer
+		t.Errorf("%v", d.calls)
+	}
+	if err := (&machine{app: *a}).ShareSSH(context.Background(), "demo", true); err == nil || !strings.Contains(err.Error(), "shuts down") {
+		t.Errorf("it does not wait for a service that cannot come: %v", err)
+	}
+	d.down, d.calls = false, nil
+	a.startService(context.Background(), "restart")
+	if len(d.calls) != 2 || d.calls[1] != "restart --job-mode=ignore-dependencies gatecontrol-agent.service" {
+		t.Errorf("%v", d.calls)
+	}
+}

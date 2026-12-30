@@ -522,6 +522,9 @@ func (m *machine) ShareDesktop(ctx context.Context) error { return m.share(ctx, 
 // share: the service needs a moment after its start.
 func (m *machine) share(ctx context.Context, args ...string) error {
 	for i := 0; ; i++ {
+		if m.app.sys.ShuttingDown(ctx) {
+			return &setup.Coded{Code: "share_failed", Detail: "the computer shuts down"} // the next run makes up for it
+		}
 		err := m.quiet("", func(a *app) error { return a.share(ctx, args) })
 		var c *setup.Coded
 		if err == nil || i == 7 || (errors.As(err, &c) && slices.Contains([]string{"no_share_right", "http_401", "http_404", "not_running"}, c.Code)) {

@@ -32,5 +32,5 @@ esac
 useradd --create-home --shell /bin/sh kim
 useradd --create-home --shell /bin/sh gast
 echo 'kim ALL=(ALL:ALL) NOPASSWD: ALL' >/etc/sudoers.d/kim
-# units a container cannot run
-systemctl mask systemd-udevd.service systemd-modules-load.service getty.target console-getty.service >/dev/null 2>&1 || true
+# units a container cannot run (without udev systemd-networkd never says that the network is there)
+systemctl mask systemd-networkd-wait-online.service systemd-udevd.service systemd-modules-load.service getty.target console-getty.service >/dev/null 2>&1 || true
