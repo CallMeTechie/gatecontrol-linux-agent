@@ -137,7 +137,8 @@ func (s *System) stop(ctx context.Context) {
 // makeDropin: keys only, before sshd reads anything else. → whether the file is ours (also one of a run that was cut off).
 func (s *System) makeDropin() (bool, error) {
 	f := s.path(dropin)
-	if b, err := os.ReadFile(f); err == nil { // #nosec G304 -- a fixed path
+	b, err := os.ReadFile(f) // #nosec G304 -- a fixed path
+	if err == nil {
 		return string(b) == dropinText, nil
 	}
 	if _, err := os.Lstat(f); !errors.Is(err, fs.ErrNotExist) {
