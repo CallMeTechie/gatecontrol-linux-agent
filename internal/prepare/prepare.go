@@ -12,6 +12,7 @@ import (
 	"path/filepath"
 	"strconv"
 	"strings"
+	"time"
 
 	"github.com/vishvananda/netlink"
 
@@ -31,6 +32,11 @@ type System struct {
 // Host is the real system.
 func Host() *System {
 	return &System{Root: "/", LookPath: exec.LookPath, WireGuard: wireGuardWorks, Run: func(ctx context.Context, name string, args ...string) (string, error) {
+		if name == "systemctl" { // (a job of systemd can wait for another one for ever)
+			var cancel context.CancelFunc
+			ctx, cancel = context.WithTimeout(ctx, 90*time.Second)
+			defer cancel()
+		}
 		cmd := exec.CommandContext(ctx, name, args...) // #nosec G204 -- fixed programs, fixed or checked arguments
 		cmd.Env = append(os.Environ(), "LC_ALL=C", "DEBIAN_FRONTEND=noninteractive", "NEEDRESTART_SUSPEND=1")
 		out, err := cmd.CombinedOutput()

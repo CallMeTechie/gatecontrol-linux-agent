@@ -1,9 +1,10 @@
 // Command setupmock shows the set-up page with a computer that only pretends (test/setup/page.js, screenshots). Example data
 // only, nothing is changed, no root.
 //
-//	setupmock <de|en>     prints the address; the code decides what happens:
+//	setupmock <de|en> [resume]
+//	                      prints the address; the code decides what happens:
 //	                      1111-… connects, 2222-… is refused, 3333-… connects but the VPN port is closed, 4444-… SSH allows
-//	                      passwords
+//	                      passwords. resume: cut off after signing in, everything else goes through at once
 package main
 
 import (
@@ -25,6 +26,7 @@ import (
 type pretend struct {
 	code atomic.Value
 	at   atomic.Int64
+	fast bool
 }
 
 func (*pretend) Enrolled() bool   { return false }
@@ -59,6 +61,9 @@ func (*pretend) ClearPending()                               {}
 func (*pretend) StartService(context.Context)                {}
 func (*pretend) CreateAccount(context.Context, string) error { return nil }
 func (p *pretend) ShareSSH(context.Context, string, bool) error {
+	if p.fast {
+		return nil
+	}
 	time.Sleep(400 * time.Millisecond)
 	p.at.Store(time.Now().UnixMilli())
 	return nil
@@ -82,10 +87,15 @@ func main() {
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt)
 	defer stop()
 	log := slog.New(slog.NewTextHandler(os.Stderr, nil))
-	h := setup.NewHelper(&pretend{}, log, lang, -1, time.Now().Add(setup.Lifetime))
+	p := &pretend{fast: len(os.Args) > 2 && os.Args[2] == "resume"}
+	h := setup.NewHelper(p, log, lang, -1, time.Now().Add(setup.Lifetime))
 	h.Patience = 4 * time.Second
 	webIn, toWeb := io.Pipe()
 	fromWeb, webOut := io.Pipe()
+	if p.fast {
+		h.Resume(ctx, &config.Pending{Server: "https://gate.example.com", Name: "debian-werkstatt", Account: "demo"})
+		h.Wait()
+	}
 	go h.Serve(ctx, fromWeb, toWeb)
 	end := make(chan struct{})
 	go func() {

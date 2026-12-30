@@ -17,9 +17,9 @@ let bad = 0;
 const step = (name, ok, info) => { console.log(`${ok ? 'ok  ' : 'FAIL'} ${name}${info && !ok ? ' — ' + info : ''}`); if (!ok) bad++; };
 const VIEWS = { pc: { width: 1280, height: 860 }, handy: { width: 390, height: 844 } };
 
-function open(lang = 'de') {
+function open(lang = 'de', ...more) {
   return new Promise((res, rej) => {
-    const p = spawn(mock, [lang], { stdio: ['ignore', 'pipe', 'ignore'] });
+    const p = spawn(mock, [lang, ...more], { stdio: ['ignore', 'pipe', 'ignore'] });
     p.stdout.once('data', (d) => res({ url: String(d).trim(), stop: () => p.kill(), ended: new Promise((r) => { p.once('exit', r); }) }));
     p.once('error', rej);
   });
@@ -106,6 +106,18 @@ function open(lang = 'de') {
   await see(first, 'Connecting');
   await first.reload();
   step('a reload in the middle goes on', await see(first, 'Done, the computer is connected'));
+
+  // cut off after signing in, and through before the browser asks for the first time: the first answer is the end
+  for (let i = 0; i < 5; i++) {
+    s = await open('de', 'resume');
+    const page = await visit({ viewport: VIEWS.pc }, s.url);
+    const seen = await see(page, 'Fertig, der Rechner ist verbunden');
+    const closed = await Promise.race([s.ended.then(() => true), new Promise((r) => { setTimeout(() => r(false), 6000); })]);
+    const whole = await page.evaluate(() => [...document.fonts].some((f) => f.family === 'Hanken' && f.status === 'loaded') && getComputedStyle(document.querySelector('.card')).borderRadius === '18px' && !!document.querySelector('#link').href);
+    step(`goes on and is through at once (${i + 1}): the end is seen, whole, and stays when the page has closed`, seen && closed && whole, JSON.stringify({ seen, closed, whole }));
+    if (!i) await look(page, 'weiter-fertig-pc-hell');
+    await page.context().close();
+  }
 
   // a foreign page in the same browser
   s = await open();

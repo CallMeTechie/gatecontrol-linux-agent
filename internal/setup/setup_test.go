@@ -34,6 +34,7 @@ type box struct {
 	block    chan struct{}
 	pending  *config.Pending
 	inEnroll func()
+	inShare  func(ctx context.Context) error
 }
 
 func (b *box) do(s string, key string) error {
@@ -88,7 +89,12 @@ func (b *box) ClearPending()                                   { b.mu.Lock(); b.
 func (b *box) left() *config.Pending                           { b.mu.Lock(); defer b.mu.Unlock(); return b.pending }
 func (b *box) StartService(context.Context)                    { _ = b.do("service", "service") }
 func (b *box) CreateAccount(_ context.Context, n string) error { return b.do("account "+n, "account") }
-func (b *box) ShareSSH(_ context.Context, n string, _ bool) error {
+func (b *box) ShareSSH(ctx context.Context, n string, _ bool) error {
+	if b.inShare != nil {
+		if err := b.inShare(ctx); err != nil {
+			return err
+		}
+	}
 	return b.do("ssh "+n, "ssh")
 }
 func (b *box) ShareDesktop(context.Context) error { return b.do("desktop", "desktop") }
@@ -437,6 +443,20 @@ func TestCutOffAfterTheCode(t *testing.T) {
 	}
 	h.Wait()
 	if p := b.left(); !strings.HasSuffix(b.all(), "| ssh demo") || p == nil || !p.Shared {
+		t.Fatalf("%s %+v", b.all(), p)
+	}
+
+	// the service does not come up any more, the computer shuts down: it ends soon, and the rest is noted
+	ctx, stop = context.WithCancel(context.Background())
+	b = &box{inEnroll: stop, inShare: func(ctx context.Context) error { <-ctx.Done(); return ctx.Err() }}
+	h = NewHelper(b, slog.Default(), "de", -1, time.Now())
+	h.Lingering = 20 * time.Millisecond
+	h.Tick = time.Millisecond
+	if err := h.connect(ctx, order(nil)); err != nil {
+		t.Fatal(err)
+	}
+	h.Wait()
+	if p := b.left(); !b.Enrolled() || p == nil || p.Shared || h.Done() {
 		t.Fatalf("%s %+v", b.all(), p)
 	}
 

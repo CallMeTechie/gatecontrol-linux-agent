@@ -172,7 +172,7 @@ func (a *app) setupLink(ctx context.Context) (*setupAnswer, error) {
 // the computer. (A longer time than the page has: an installation that began is finished.)
 func helperUnit(self, lang string) []string {
 	return []string{"--quiet", "--collect", "--unit=" + setupUnit, "--description=GateControl agent: set-up page (root helper)",
-		"--property=RuntimeMaxSec=1h", "--property=KillMode=mixed", "--property=TimeoutStopSec=2min", "--property=UMask=0022",
+		"--property=RuntimeMaxSec=1h", "--property=KillMode=mixed", "--property=TimeoutStopSec=2min", "--property=After=network.target", "--property=UMask=0022",
 		"--property=RuntimeDirectory=" + filepath.Base(setupRun), "--property=RuntimeDirectoryMode=0700",
 		"--", self, "setup-helper", "--lang", lang}
 }
@@ -415,7 +415,7 @@ func (m *machine) SavePending(p *config.Pending) error { return m.app.store.Save
 func (m *machine) ClearPending()                       { m.app.store.ClearPending() }
 
 func (m *machine) StartService(ctx context.Context) {
-	_ = m.app.sys.Systemctl(ctx, "enable", "--now", "gatecontrol-agent.service")
+	m.app.startService(ctx, "start")
 }
 
 func (m *machine) Accounts(uid int) []setup.Account {

@@ -16,12 +16,14 @@ work=$(mktemp -d)
 box="gc-setup-$$"
 port=$((20000 + RANDOM % 20000))
 mock=''
+since=0
 
 finish() {
   rc=$?
   if [ "$rc" -ne 0 ]; then
     echo "--- FAILED ($base) ---"
     cat "$work/out" 2>/dev/null || true
+    docker exec "$box" systemctl list-jobs --no-pager 2>/dev/null || true
     docker exec "$box" journalctl --no-pager -n 60 -u gatecontrol-agent-setup -u gatecontrol-agent-setup-web -u gatecontrol-agent 2>/dev/null || true
     tail -n 20 "$work/mock.log" || true
   fi
@@ -66,6 +68,9 @@ gate="gate.example.test:$port"
 ports() { sh_box 'ss -Htlnp' | awk '{ print $4, $6 }' | sort; }
 listeners() { ports | awk 'FILENAME != "-" { known[$1]; next } !($1 in known) && $1 !~ /:22$/' "$work/ports" -; }
 no_page() {
+  # the helper ends by itself: never because its time was up, and never with something of it still running
+  in_box journalctl --no-pager --since "@$since" -o cat -u gatecontrol-agent-setup.service -u gatecontrol-agent-setup-web.service >"$work/journal" 2>/dev/null || true
+  ! grep -E "timed out|Failed with result 'timeout'|with signal SIGKILL" "$work/journal" || fail "$1: the helper did not end by itself"
   for _ in $(seq 20); do
     [ -n "$(listeners)" ] || [ -n "$(sh_box 'systemctl list-units --all --no-legend "gatecontrol-agent-setup*"')" ] || return 0
     sleep 0.5
@@ -200,28 +205,57 @@ if sh_box 'command -v apt-get' >/dev/null; then
 fi
 
 say 'stopped while the code is redeemed: signing in and the share are finished, then the page goes on there'
+# (network-online.target never comes, as with systemd-networkd-wait-online next to another network service)
+sh_box 'printf "[Unit]\nDefaultDependencies=no\nBefore=network-online.target\n[Service]\nType=oneshot\nTimeoutStartSec=infinity\nExecStart=/bin/sleep 900\n" >/etc/systemd/system/never-online.service
+  mkdir -p /etc/systemd/system/network-online.target.wants; ln -s ../never-online.service /etc/systemd/system/network-online.target.wants/; systemctl daemon-reload; systemctl stop network-online.target'
 open_page; page kim open "$key"
 connect gcwartung 8888-8888-8888-8888
 until_ok 300 'the code is on its way' step_runs code
+before=$SECONDS
 in_box systemctl stop gatecontrol-agent-setup.service
+[ $((SECONDS - before)) -lt 45 ] || { in_box systemctl list-jobs; fail "the stop took $((SECONDS - before)) s"; }
 no_page 'after the stop'
 signed_in || fail 'the code is used up and the computer is not signed in'
 shared_for gcwartung
 in_box gatecontrol-agent unenroll >/dev/null
+
+say 'the computer shuts down while the code is redeemed: no wait for ever, and what is missing is made up for'
+sh_box 'rm /etc/systemd/system/network-online.target.wants/never-online.service /etc/systemd/system/never-online.service; systemctl daemon-reload; systemctl stop never-online.service' >/dev/null 2>&1 || true
+open_page; page kim open "$key"
+connect gcwartung 8888-8888-8888-8888
+until_ok 60 'the code is on its way' step_runs code
+before=$SECONDS
+docker stop -t 100 "$box" >/dev/null
+echo "the shutdown took $((SECONDS - before)) s"
+[ $((SECONDS - before)) -lt 60 ] || fail 'the shutdown hangs'
+docker start "$box" >/dev/null
+until_ok 90 'the computer runs' booted
+no_page 'after the shutdown'
+if signed_in && ! shared_now gcwartung; then
+  open_page; page kim open "$key"
+  until_ok 60 'the share is made up for' shared_now gcwartung
+  in_box systemctl stop gatecontrol-agent-setup.service || true
+fi
+if signed_in; then shared_for gcwartung; in_box gatecontrol-agent unenroll >/dev/null; else echo 'not signed in at all'; ! ssh_on || fail 'SSH is on without a sign-in'; fi
+not_locked
 
 say 'the power fails right after signing in, before the share'
 open_page; page kim open "$key"
 helper=$(in_box systemctl show -p MainPID --value gatecontrol-agent-setup.service)
 connect gcwartung 1111-1111-1111-1111
 sh_box "n=0; until [ -s /var/lib/gatecontrol-agent/token ]; do n=\$((n + 1)); [ \$n -lt 30000 ] || exit 1; sleep 0.01; done; kill -9 $helper" || fail 'never signed in'
-docker kill --signal KILL "$box" >/dev/null; docker start "$box" >/dev/null
+docker kill --signal KILL "$box" >/dev/null; sleep 1
+since=$(date +%s) # (that end was ours)
+docker start "$box" >/dev/null
 until_ok 90 'the computer runs' booted
 no_page 'after the power failure'
 ! sh_box 'cat ~gcwartung/.ssh/authorized_keys' 2>/dev/null | grep gatecontrol-agent >/dev/null || fail 'shared already: this test proves nothing'
 open_page; page kim open "$key"
 page kim get /api/state && has '"signedIn":true'
+# (a fast computer is through already: then this was the end, and with it the page has closed)
+ended=''; ! grep -q '"phase":"done"' "$work/out" || ended=yes
 until_ok 60 'it goes on with the share' shared_now gcwartung
-if [ -z "${GC_TEST_NO_WG:-}" ]; then until_ok 60 'and to the end' phase done; else in_box systemctl stop gatecontrol-agent-setup.service; fi
+if [ -n "$ended" ]; then echo 'ok: and to the end'; elif [ -z "${GC_TEST_NO_WG:-}" ]; then until_ok 60 'and to the end' phase done; else in_box systemctl stop gatecontrol-agent-setup.service; fi
 no_page 'at the end'
 in_box gatecontrol-agent unenroll >/dev/null
 

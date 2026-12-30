@@ -191,6 +191,8 @@
     // the key does not stay in the address or the history
     if (key) history.replaceState(null, '', '/');
     try {
+      // the first answer may be the end already, and the page closes with it: everything it is written with has to be here
+      await Promise.race([Promise.all([document.fonts.load('16px Hanken'), document.fonts.load('16px Mono')]).catch(() => {}), new Promise((r) => { setTimeout(r, 3000); })]);
       if (key) {
         try { session = (await api('open', { key })).session; sessionStorage.setItem('session', session); } catch (e) { if (e.message !== 'closed') throw e; } // (used by this tab already: its session decides)
       }

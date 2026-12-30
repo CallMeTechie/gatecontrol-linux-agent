@@ -14,6 +14,8 @@ Releases entstehen automatisch beim Merge auf `main` (`.github/workflows/release
 * **Code und Zugangsschlüssel gehen nur noch an die eingegebene Adresse.** Bisher folgte der Agent einer Umleitung des Servers, auch zu
   einer anderen Adresse und ohne https, und schickte beides mit. GateControl selbst leitet diese Aufrufe nie um. Steht vor deinem
   GateControl eine Umleitung von einer alten Adresse, melde den Rechner mit der neuen an.
+* `enroll` wartet nicht mehr bis zu zwei Minuten, wenn das System seine Netzwerkverbindung noch nicht als fertig meldet (etwa Arch mit
+  zwei Netzwerkdiensten). Der Dienst startet sofort.
 * `enroll` schreibt den Zugang zuletzt. Fällt dabei der Strom aus, bleibt keine halbe Anmeldung zurück.
 * · Set-up page in the browser: menu entry “Set up GateControl” or `sudo gatecontrol-agent setup`; only on the computer itself,
   only for the account that opened it, closed afterwards. The code and the token go only to the address that was entered, redirects are

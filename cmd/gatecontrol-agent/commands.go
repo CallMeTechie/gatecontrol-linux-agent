@@ -299,9 +299,7 @@ func (a *app) enroll(ctx context.Context, args []string) error {
 			return fail(exitUsage, "WireGuard (wg-quick): "+err.Error())
 		}
 	}
-	if err := a.sys.Systemctl(ctx, "enable", "gatecontrol-agent.service"); err == nil {
-		_ = a.sys.Systemctl(ctx, "restart", "gatecontrol-agent.service")
-	}
+	a.startService(ctx, "restart")
 	a.line("WireGuard", cfg.Interface+" "+addr+"  ("+*mode+")")
 	if k, err := a.sys.Detect().HostKeyOf(); err == nil {
 		a.line(a.t("Host-Schlüssel", "Host key"), k.Alg+" SHA256:"+k.SHA256[:6]+"…  "+a.t("wird gemeldet", "reported"))
@@ -311,6 +309,17 @@ func (a *app) enroll(ctx context.Context, args []string) error {
 	fmt.Fprintln(a.out, a.t("\nWeiter: sudo gatecontrol-agent share ssh --as <konto> --tmux   und/oder   sudo gatecontrol-agent share desktop",
 		"\nNext: sudo gatecontrol-agent share ssh --as <account> --tmux   and/or   sudo gatecontrol-agent share desktop"))
 	return nil
+}
+
+// startService now and with every start of the computer. The unit waits for network-online.target, which is right when the computer
+// starts. Here the network just answered, and that target may take two minutes (systemd-networkd-wait-online next to another
+// network service) or, while the computer shuts down, never come: the job does not wait for it.
+func (a *app) startService(ctx context.Context, verb string) {
+	ctx, cancel := context.WithTimeout(ctx, 30*time.Second)
+	defer cancel()
+	if a.sys.Systemctl(ctx, "enable", "gatecontrol-agent.service") == nil {
+		_ = a.sys.Systemctl(ctx, verb, "--job-mode=ignore-dependencies", "gatecontrol-agent.service")
+	}
 }
 
 func (a *app) writeQuick(ctx context.Context, iface string, w *config.WG) error {

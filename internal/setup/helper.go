@@ -71,6 +71,9 @@ type Helper struct {
 
 	// how long the page waits for the tunnel and the sign-in before it says that something is wrong (tests shorten it)
 	Patience, Tick time.Duration
+	// how long signing in and the share go on after a stop: well below TimeoutStopSec of the unit (cmd/gatecontrol-agent,
+	// helperUnit), also when the last call takes a minute
+	Lingering time.Duration
 
 	wire *wire
 	port chan int
@@ -90,7 +93,7 @@ type Helper struct {
 
 // NewHelper for the page of the person with this uid.
 func NewHelper(m Machine, log *slog.Logger, lang string, uid int, until time.Time) *Helper {
-	return &Helper{Machine: m, Log: log, Lang: lang, Until: until, Patience: 30 * time.Second, Tick: time.Second, uid: uid,
+	return &Helper{Machine: m, Log: log, Lang: lang, Until: until, Patience: 30 * time.Second, Tick: time.Second, Lingering: 25 * time.Second, uid: uid,
 		port: make(chan int, 1), again: make(chan struct{}, 1), seen: make(chan struct{}), state: State{Phase: PhaseIdle}}
 }
 
@@ -466,8 +469,10 @@ func (h *Helper) untilSignedIn(ctx context.Context, code string) bool {
 		h.fail("code", err)
 		return false
 	}
-	// signing in and the share belong together: a stop that comes now waits for both (a few seconds)
-	if err := h.Machine.Enroll(context.WithoutCancel(ctx), o.Server, code, o.Name); err != nil {
+	// signing in and the share belong together: a stop that comes now waits for both, but not for long (Resume does the rest)
+	long, end := h.linger(ctx)
+	defer end()
+	if err := h.Machine.Enroll(long, o.Server, code, o.Name); err != nil {
 		undo() // as before: nobody can sign in over SSH
 		h.Machine.ClearPending()
 		h.fail("code", err)
@@ -527,7 +532,16 @@ func (h *Helper) pause(ctx context.Context, d time.Duration) (pressed, ok bool) 
 	}
 }
 
+// linger goes on for a moment when ctx ends.
+func (h *Helper) linger(ctx context.Context) (context.Context, context.CancelFunc) {
+	long, end := context.WithCancel(context.WithoutCancel(ctx))
+	stop := context.AfterFunc(ctx, func() { time.AfterFunc(h.Lingering, end) })
+	return long, func() { stop(); end() }
+}
+
 func (h *Helper) share(ctx context.Context) bool {
+	long, end := h.linger(ctx)
+	defer end()
 	o, text := h.order, h.sshText()
 	if text == "" {
 		text = h.t("GateControl meldet sich mit einem Schlüssel an", "GateControl signs in with a key")
@@ -535,7 +549,7 @@ func (h *Helper) share(ctx context.Context) bool {
 	for {
 		h.resume()
 		h.step("ssh", "run", "", text)
-		err := h.shareOnce(context.WithoutCancel(ctx), o)
+		err := h.shareOnce(long, o)
 		if err == nil {
 			h.step("ssh", "ok", h.t("Terminalzugang eingerichtet", "Terminal access is set up"), text)
 			break
@@ -546,7 +560,7 @@ func (h *Helper) share(ctx context.Context) bool {
 		}
 	}
 	if o.Desktop {
-		if err := h.Machine.ShareDesktop(context.WithoutCancel(ctx)); err != nil {
+		if err := h.Machine.ShareDesktop(long); err != nil {
 			h.note(h.t("Der Desktop ist nicht freigegeben. Alles andere ist eingerichtet.", "The desktop is not shared. Everything else is set up."), "")
 			h.mu.Lock()
 			h.order.Desktop = false
