@@ -8,6 +8,7 @@
 //	sudo gatecontrol-agent status | code | requests
 //	sudo gatecontrol-agent allow <id> [--view] | deny <id>
 //	sudo gatecontrol-agent unenroll
+//	gatecontrol-agent mcp          (started by Claude Code)
 //	gatecontrol-agent run          (the systemd service)
 //	gatecontrol-agent keep-ssh     (once: note an SSH server that is there as wanted; gatecontrol-agent-keep-ssh.service)
 //	gatecontrol-agent apply-ssh    (the root helper: gatecontrol-agent-ssh.path → .service)
@@ -63,6 +64,9 @@ type app struct {
 
 func main() {
 	a := &app{in: os.Stdin, out: os.Stdout, errw: os.Stderr, store: config.Store{P: config.DefaultPaths()}, lang: langOf(os.Getenv), uid: os.Getuid(), sys: hostSystem{}}
+	if len(os.Args) < 2 || (os.Args[1] != "mcp" && os.Args[1] != "setup-web") { // (those two speak with a program)
+		a.out, a.errw = &plain{w: os.Stdout}, &plain{w: os.Stderr}
+	}
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	err := a.main(ctx, os.Args[1:])
 	stop()
@@ -120,6 +124,7 @@ func (a *app) usage() string {
   sudo gatecontrol-agent status [--json] | code | requests
   sudo gatecontrol-agent allow <id> [--view] | deny <id>
   sudo gatecontrol-agent wg-sync | unenroll
+       gatecontrol-agent mcp                          (für Claude Code, das startet es selbst)
        gatecontrol-agent run | version | apply-ssh   (Dienst, Version, Root-Helfer für SSH)`,
 		`gatecontrol-agent – GateControl remote access for Linux
 
@@ -136,6 +141,7 @@ func (a *app) usage() string {
   sudo gatecontrol-agent status [--json] | code | requests
   sudo gatecontrol-agent allow <id> [--view] | deny <id>
   sudo gatecontrol-agent wg-sync | unenroll
+       gatecontrol-agent mcp                          (for Claude Code, which starts it itself)
        gatecontrol-agent run | version | apply-ssh   (service, version, root helper for SSH)`)
 }
 
@@ -184,6 +190,8 @@ func (a *app) main(ctx context.Context, args []string) error {
 		return a.setupHelper(ctx, rest)
 	case "setup-web":
 		return a.setupWeb(ctx, rest)
+	case "mcp":
+		return a.mcp(ctx, rest)
 	case "version", "--version", "-v":
 		fmt.Fprintln(a.out, "gatecontrol-agent", version.Version)
 		return nil

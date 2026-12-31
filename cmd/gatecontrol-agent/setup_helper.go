@@ -5,7 +5,6 @@ import (
 	"encoding/json"
 	"errors"
 	"flag"
-	"fmt"
 	"log/slog"
 	"net"
 	"net/netip"
@@ -38,6 +37,7 @@ type runner struct {
 	web     *webPart
 	server  string    // from the console; the only one a page in the network knows
 	console time.Time // when it asked last
+	calls   int       // its questions that are being answered
 	pinned  bool      // the page in the network closed because of wrong numbers
 	until   time.Time
 	stop    bool
@@ -134,7 +134,7 @@ func (r *runner) wait(ctx context.Context, failed <-chan struct{}) {
 		}
 		r.mu.Lock()
 		w, now := r.web, time.Now()
-		console := now.Sub(r.console) < consoleGone
+		console := r.calls > 0 || now.Sub(r.console) < consoleGone
 		over := r.stop || now.After(r.until)
 		r.mu.Unlock()
 		if w != nil {
@@ -156,6 +156,12 @@ func (r *runner) wait(ctx context.Context, failed <-chan struct{}) {
 				w = nil
 			default:
 			}
+		}
+		// the page in the network belongs to the console, where its code and its PIN stand: without it nobody could compare
+		if w != nil && w.lan != nil && !console && !r.h.Busy() {
+			r.log.Info("the console is gone")
+			r.closeWeb()
+			w = nil
 		}
 		if over && r.h.Settled() {
 			return
@@ -200,6 +206,15 @@ func (r *runner) answer(ctx context.Context, req ctl.Request, root bool) (any, e
 	if req.Op != "link" {
 		r.mu.Lock()
 		r.console = time.Now()
+		r.calls++
+		defer func() {
+			r.mu.Lock()
+			r.calls--
+			if req.Op != "seen" {
+				r.console = time.Now() // (an answer may take long)
+			}
+			r.mu.Unlock()
+		}()
 		if c.Order.Server != "" {
 			r.server = c.Order.Server
 		}
@@ -372,34 +387,4 @@ func (r *runner) closeWeb() {
 		w.close()
 		r.log.Info("set-up page closed")
 	}
-}
-
-// interfaces of this computer.
-func interfaces() ([]setup.Interface, error) {
-	way, err := defaultInterface("/")
-	if err != nil {
-		return nil, err
-	}
-	list, err := net.Interfaces()
-	if err != nil {
-		return nil, err
-	}
-	var out []setup.Interface
-	for _, i := range list {
-		if i.Flags&net.FlagUp == 0 {
-			continue
-		}
-		addrs, err := i.Addrs()
-		if err != nil {
-			return nil, fmt.Errorf("%s: %w", i.Name, err)
-		}
-		x := setup.Interface{Name: i.Name, Default: i.Name == way}
-		for _, a := range addrs {
-			if p, err := netip.ParsePrefix(a.String()); err == nil {
-				x.Prefix = append(x.Prefix, p)
-			}
-		}
-		out = append(out, x)
-	}
-	return out, nil
 }

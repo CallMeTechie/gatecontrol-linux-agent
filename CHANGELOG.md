@@ -12,9 +12,15 @@ Releases entstehen automatisch beim Merge auf `main` (`.github/workflows/release
 * **Einrichten ohne Bildschirm:** `sudo gatecontrol-agent setup <server>` zeigt Code und QR-Code in der Konsole.
 * **Einrichtungsseite im Heimnetz**, nur auf Wunsch (Taste 2 oder `--lan`): mit PIN, für 30 Minuten, nie auf Rechnern mit öffentlicher
   Adresse. Ein Einrichtungscode lässt sich dort nicht eingeben, die Adresse von GateControl nicht ändern.
+* Die Befehle geben keine Steuerzeichen mehr aus, die ein Server oder ein Name enthält. Das Paket enthält die Lizenztexte aller
+  eingebauten Teile.
 * Ein Name, den GateControl ablehnen würde, fällt schon im ersten Schritt auf.
 * · Confirm with the phone instead of typing a code in, set-up in the console without a screen, and the set-up page in the home network
   on request, with a PIN.
+* **Claude Code verbinden.** Claude Code auf diesem Rechner kann über den Agenten in GateControl nachsehen, wenn du es dort erlaubst
+  (`gatecontrol-agent mcp`, Handbuch Abschnitt 11). Es braucht dafür keinen Schlüssel und kein root, und es geht nur über das VPN.
+  Voraussetzung ist ein GateControl, das die Seite „Claude Code“ hat. · Claude Code on this computer can look things up in GateControl
+  through the agent, once you allow it there.
 
 ## [1.3.1] — 2026-12-31
 

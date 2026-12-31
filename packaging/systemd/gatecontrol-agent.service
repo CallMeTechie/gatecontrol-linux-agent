@@ -10,6 +10,12 @@ Type=simple
 ExecStart=/usr/bin/gatecontrol-agent run
 Restart=on-failure
 RestartSec=5s
+# No picture of the memory on disk: it holds the token of this computer.
+LimitCORE=0
+# Claude Code with every place taken and nothing answered: 240 MB measured, and up to 64 MB of answers. Go tidies up more
+# often from GOMEMLIMIT on; MemoryMax is well above it, so that the tunnel and the shares never end because of it.
+MemoryMax=640M
+Environment=GOMEMLIMIT=400MiB
 User=gatecontrol
 Group=gatecontrol
 # WireGuard (netlink) and nftables need CAP_NET_ADMIN — nothing else.
@@ -19,7 +25,8 @@ NoNewPrivileges=yes
 StateDirectory=gatecontrol-agent
 StateDirectoryMode=0750
 RuntimeDirectory=gatecontrol-agent
-RuntimeDirectoryMode=0750
+# every account may pass through to claude.sock (it says who is there); agent.sock itself is only for root and the group
+RuntimeDirectoryMode=0751
 UMask=0077
 ProtectSystem=strict
 ProtectHome=yes

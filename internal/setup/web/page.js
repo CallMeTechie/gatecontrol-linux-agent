@@ -174,7 +174,10 @@
   async function pair() {
     problem('p-connect', null);
     pairing(undefined);
-    try { draw(await api('pair', order())); } catch (x) { if (x.message === 'busy') poll(); else closed(x.message); }
+    try { draw(await api('pair', order())); } catch (x) {
+      if (x.message === 'busy') poll();
+      else if (x.message === 'too_many') { await poll(); problem('p-connect', { title: L.too_many, text: L.too_many_text }); } else closed(x.message);
+    }
   }
   async function look() {
     const v = $('server').value.trim();

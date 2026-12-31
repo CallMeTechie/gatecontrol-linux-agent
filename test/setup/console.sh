@@ -75,7 +75,8 @@ console() {
   local secs=$1 keys=$2; shift 2
   # (what is missing is installed in between, however long that takes)
   TTY_FROM='installiert, was fehlt' TTY_TO='Rechner ist vorbereitet|✗' python3 -I "$root/test/setup/tty.py" 100 "$secs" "$keys" docker exec -it -u kim -e LANG=de_DE.UTF-8 -e TERM=xterm "$box" \
-    sudo --preserve-env=LANG,TERM gatecontrol-agent setup "$@" | sed 's/\x1b\[[0-9;]*m//g; s/\r$//' >"$work/out"
+    sudo --preserve-env=LANG,TERM gatecontrol-agent setup "$@" >"$work/raw"
+  sed 's/\x1b\[[0-9;]*m//g; s/\r$//' "$work/raw" >"$work/out"
 }
 has() { grep -qF -- "$1" "$work/out" || fail "missing: $1"; }
 hasnt() { ! grep -qF -- "$1" "$work/out" || fail "it says: $1"; }
@@ -111,8 +112,19 @@ say 'stopped while it waits (Ctrl+C), and the terminal goes away'
 console 3 '' "$gate"
 has K7QM-4RXD; has 'Terminal mit Konto kim'; has 'Abgebrochen'
 nothing_left 'Ctrl+C'; untouched 'Ctrl+C'
-docker exec -d -u kim "$box" sudo gatecontrol-agent setup "$gate" --name nein --lan
-until_ok 20 'the page is open' sh_box 'ss -Htln | grep ":8765 "'
+page_open() { # a console in the background, with the page
+  docker exec -d -u kim "$box" sudo gatecontrol-agent setup "$gate" --name wartet --lan
+  until_ok 20 'the page is open' sh_box 'ss -Htln | grep ":8765 "'
+}
+page_closed() { ! sh_box 'ss -Htln' | grep ':8765 ' >/dev/null; }
+cli() { sh_box "pkill -$1 -f '^gatecontrol-agent setup gate'"; }
+page_open
+cli HUP; until_ok 6 'the terminal hangs up: the page closes at once' page_closed
+nothing_left 'hung up'
+page_open
+cli KILL; until_ok 25 'the console is killed: the page closes' page_closed
+nothing_left killed
+page_open
 [ "$(sh_box 'ss -Htln' | awk '/:8765 / { print $4 }')" = "$address:8765" ] || fail 'it listens elsewhere'
 [ "$(curl -s --noproxy '*' -o /dev/null -w '%{http_code}' "http://$address:8765/")" = 200 ] || fail 'a neighbour does not reach the page'
 [ "$(curl -s --noproxy '*' -o /dev/null -w '%{http_code}' -H 'Host: evil.example.net:8765' "http://$address:8765/")" = 421 ] || fail 'another name works'
@@ -123,7 +135,7 @@ for _ in 1 2 3 4 5; do
   has '"ok":false'
 done
 until_ok 10 'five wrong PINs close it' sh_box '! ss -Htln | grep ":8765 "'
-sh_box 'pkill -KILL -x gatecontrol-age || pkill -KILL -f "^gatecontrol-agent setup"' || true
+cli KILL || true
 nothing_left 'the terminal is gone' 40; untouched 'the terminal is gone'
 
 say 'never in the network with a public address'
@@ -133,9 +145,36 @@ console 6 '' "$gate" --name nein --lan; has 'öffentliche Adresse'
 in_box ip addr del 203.0.113.9/32 dev lo
 nothing_left 'a public address'
 
+say 'never in the network of a VPN, whatever way it takes over'
+vpn() { console 6 '' "$gate" --name wartet --lan; has 'über ein VPN'; hasnt 'PIN '; page_closed || fail "$1: the port is open"; }
+sh_box 'mkdir -p /dev/net; [ -e /dev/net/tun ] || mknod /dev/net/tun c 10 200'
+in_box ip tuntap add mode tap name tap9 && sh_box 'ip addr add 10.77.0.2/24 dev tap9; ip link set tap9 up' || fail 'no tap device here'
+sh_box 'ip route add 0.0.0.0/1 via 10.77.0.1 dev tap9 onlink; ip route add 128.0.0.0/1 via 10.77.0.1 dev tap9 onlink'; vpn 'two halves'
+sh_box 'ip route del 128.0.0.0/1 dev tap9'; vpn 'one half'
+sh_box 'ip route del 0.0.0.0/1 dev tap9; ip route add default via 10.77.0.1 dev tap9 onlink table 77; ip rule add not fwmark 77 table 77 pref 100; ip rule add to 172.16.0.0/12 table main pref 90'; vpn 'a table of its own'
+sh_box 'ip rule del pref 100; ip rule del pref 90; ip link del tap9'
+nothing_left 'a VPN'
+
+say 'GateControl does not answer in time, or plays with the terminal'
+console 40 '' "$gate" --name langsam
+has 'GateControl antwortet nicht'; hasnt 'Die Zeit ist um'
+nothing_left slow
+console 8 '' "$gate" --name steuer
+has 'GateControl konnte keinen Code ausstellen'
+! LC_ALL=C grep -aP '\x1b(?!\[(1|0|38;5;16;48;5;231)m)|\x07|\xc2\x9b|\xe2\x80\xae' "$work/raw" >/dev/null || fail 'something of it reached the terminal'
+! grep -E '^==> gefaelscht' "$work/out" >/dev/null || fail 'a line of its own'
+nothing_left 'the terminal'
+
+say 'a setup code, typed after a long search'
+console 60 '3:3,40:9999-9999-9999-9999\n' "$gate" --name wartet
+has 'Dieser Code gilt nicht'; hasnt 'Die Zeit ist um'
+nothing_left 'typed late'
+
 say 'an older GateControl: the setup code, without an error'
+mock_runs 302
+console 5 '' "$gate" --name werkstatt; has 'Einrichtungscode aus GateControl'; hasnt 'konnte keinen Code'
 mock_runs 1
-console 45 '4:9999-9999-9999-9999\n' "$gate" --name werkstatt
+console 60 '35:9999-9999-9999-9999\n' "$gate" --name werkstatt
 has 'Einrichtungscode aus GateControl'; has 'Dieser Code gilt nicht'; has 'Taste 3: anderen'; hasnt K7QM-4RXD
 nothing_left 'an older one'
 console 5 '' "$gate" --name werkstatt # (Ctrl+C while it waits for the code)
@@ -147,7 +186,7 @@ mock_runs ''
 end='Fertig, der Rechner ist verbunden'; secs=150
 [ -z "${GC_TEST_NO_WG:-}" ] || { end='Der Rechner bleibt angemeldet'; secs=90; }
 console "$secs" '3:2' "$gate" --name werkstatt --user gcwartung
-has 'Einrichtungsseite geöffnet: http://'"$address:8765"; has 'In GateControl bestätigt'; has 'Terminalzugang eingerichtet'; has "$end"
+has 'Einrichtungsseite geöffnet: http://'"$address:8765"; has 'Sitzungen laufen weiter (tmux)'; has 'In GateControl bestätigt'; has 'Terminalzugang eingerichtet'; has "$end"
 [ -n "${GC_TEST_NO_WG:-}" ] || has '[exit] 0'
 hasnt 1111-1111
 nothing_left connected 40

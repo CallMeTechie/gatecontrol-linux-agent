@@ -2,8 +2,6 @@ package main
 
 import (
 	"bytes"
-	"os"
-	"path/filepath"
 	"strings"
 	"testing"
 	"unicode/utf8"
@@ -42,16 +40,6 @@ func TestPairingInTheConsole(t *testing.T) {
 		if strings.Contains(s, "█") != c.qr || !strings.Contains(s, "K7QM-4RXD") || !strings.Contains(s, "Konto demo") || !strings.Contains(s, "Desktop freigegeben") || strings.Contains(s, "Taste") {
 			t.Errorf("%+v\n%s", c, s)
 		}
-	}
-}
-
-func TestDefaultInterface(t *testing.T) {
-	root := t.TempDir()
-	_ = os.MkdirAll(filepath.Join(root, "proc/net"), 0o755)
-	_ = os.WriteFile(filepath.Join(root, "proc/net/route"), []byte("Iface\tDestination\tGateway\tFlags\tRefCnt\tUse\tMetric\tMask\tMTU\tWindow\tIRTT\n"+
-		"wlan0\t00000000\t0101A8C0\t0003\t0\t0\t600\t00000000\t0\t0\t0\neth0\t00000000\t0101A8C0\t0003\t0\t0\t100\t00000000\t0\t0\t0\neth0\t0001A8C0\t00000000\t0001\t0\t0\t100\t00FFFFFF\t0\t0\t0\n"), 0o644)
-	if got, err := defaultInterface(root); err != nil || got != "eth0" {
-		t.Fatal(got, err)
 	}
 }
 

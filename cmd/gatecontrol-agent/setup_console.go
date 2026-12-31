@@ -8,11 +8,11 @@ import (
 	"fmt"
 	"io"
 	"os"
-	"path/filepath"
+	"os/signal"
 	"strconv"
 	"strings"
+	"syscall"
 	"time"
-	"unicode/utf8"
 
 	"golang.org/x/sys/unix"
 
@@ -53,6 +53,8 @@ type console struct {
 }
 
 func (a *app) setupInConsole(ctx context.Context, address string, c *consoleOptions) error {
+	ctx, stop := signal.NotifyContext(ctx, syscall.SIGHUP) // the terminal is gone: as with Ctrl+C
+	defer stop()
 	if a.uid != 0 {
 		return fail(exitUsage, a.t("Dafür braucht es root: sudo gatecontrol-agent setup …", "This needs root: sudo gatecontrol-agent setup …"))
 	}
@@ -208,7 +210,7 @@ func (c *console) run(ctx context.Context, o *setup.Order, me linkArgs, lan bool
 			return c.aborted(o)
 		}
 		if err != nil {
-			return fail(exitDaemon, c.t("Die Zeit ist um, oder die Einrichtung wurde beendet. Geändert wurde nichts, was noch offen ist. Noch einmal: ", "The time is up, or the set-up was ended. Once more: ")+again(o))
+			return c.over(o)
 		}
 		if err := c.show(s, shown, o); err != nil {
 			_, _ = call("stop", nil)
@@ -224,9 +226,9 @@ func (c *console) run(ctx context.Context, o *setup.Order, me linkArgs, lan bool
 				_, _ = call("stop", nil)
 				return fail(exitUsage, c.t("Es fehlt ein Einrichtungscode. So geht es: ", "A setup code is missing. Like this: ")+"sudo gatecontrol-agent enroll "+strings.TrimPrefix(o.Server, "https://")+" <code>")
 			}
-			shown.typed = true
 			release()
-			err := c.typeCode(ctx, o, me, call)
+			var err error
+			shown.typed, err = c.typeCode(ctx, o, me, call)
 			keys, release = c.keys(ctx)
 			if err != nil {
 				return err
@@ -249,7 +251,7 @@ func (c *console) run(ctx context.Context, o *setup.Order, me linkArgs, lan bool
 				c.openLAN(call)
 			case k == '3' && waiting:
 				release()
-				err := c.typeCode(ctx, o, me, call)
+				_, err := c.typeCode(ctx, o, me, call)
 				keys, release = c.keys(ctx)
 				if err != nil {
 					return err
@@ -260,6 +262,10 @@ func (c *console) run(ctx context.Context, o *setup.Order, me linkArgs, lan bool
 			}
 		}
 	}
+}
+
+func (c *console) over(o *setup.Order) error {
+	return fail(exitDaemon, c.t("Die Zeit ist um, oder die Einrichtung wurde beendet. Geändert wurde nichts, was noch offen ist. Noch einmal: ", "The time is up, or the set-up was ended. Once more: ")+again(o))
 }
 
 func again(o *setup.Order) string {
@@ -294,6 +300,8 @@ func (c *console) openLAN(call caller) {
 			de, en = "Dieser Rechner hat eine öffentliche Adresse. Dort öffnet sich die Seite nie.", "This computer has a public address. The page never opens there."
 		case setup.ErrCloud.Error():
 			de, en = "Das ist ein gemieteter Rechner. Dort öffnet sich die Seite nie.", "This is a rented computer. The page never opens there."
+		case setup.ErrVPN.Error():
+			de, en = "Die Internetverbindung dieses Rechners läuft über ein VPN oder ein Netz, das sich nicht als Heimnetz erkennen lässt. Dort öffnet sich die Seite nicht.", "The internet connection of this computer goes through a VPN, or a network that cannot be told to be a home network. The page does not open there."
 		case setup.ErrPort.Error():
 			de, en = "Der Port "+strconv.Itoa(setup.LANPort)+" ist schon belegt.", "The port "+strconv.Itoa(setup.LANPort)+" is in use already."
 		default:
@@ -313,39 +321,48 @@ func (c *console) openLAN(call caller) {
 }
 
 // typeCode: a setup code from GateControl, as before.
-func (c *console) typeCode(ctx context.Context, o *setup.Order, me linkArgs, call caller) error {
+func (c *console) typeCode(ctx context.Context, o *setup.Order, me linkArgs, call caller) (typed bool, err error) {
 	if c.tty == nil {
-		return nil
+		return false, nil
 	}
 	fmt.Fprintln(c.out, c.t("Einrichtungscode aus GateControl (Fernzugriff, Gerät hinzufügen), so: 7F3A-91C2-0B5D-E448", "Setup code from GateControl (Remote access, Add device), like: 7F3A-91C2-0B5D-E448"))
 	type answer struct {
 		line string
 		err  error
 	}
-	typed := make(chan answer, 1)
+	lines := make(chan answer, 1)
 	go func() {
 		line, err := bufio.NewReader(&short{c.tty, 256}).ReadString('\n')
-		typed <- answer{line, err}
+		lines <- answer{line, err}
 	}()
-	var line string
-	select {
-	case <-ctx.Done(): // Ctrl+C (whoever still waits for the line ends with the program)
-		return c.aborted(o)
-	case a := <-typed:
-		if a.err != nil {
-			return fail(exitUsage, "")
+	// (typing may take long: the helper has to know that somebody is still here)
+	alive := time.NewTicker(3 * time.Second)
+	defer alive.Stop()
+	line, waiting := "", true
+	for waiting {
+		select {
+		case <-ctx.Done(): // Ctrl+C (whoever still waits for the line ends with the program)
+			return false, c.aborted(o)
+		case <-alive.C:
+			if _, err := call("state", nil); err != nil && ctx.Err() == nil {
+				return false, c.over(o)
+			}
+		case a := <-lines:
+			if a.err != nil {
+				return false, fail(exitUsage, "")
+			}
+			line, waiting = a.line, false
 		}
-		line = a.line
 	}
 	if strings.TrimSpace(line) == "" {
-		return nil
+		return false, nil
 	}
 	x := *o
 	x.Code = strings.TrimSpace(line)
 	if _, err := call("connect", consoleArgs{me, x}); err != nil {
-		return fail(exitDaemon, err.Error())
+		return false, fail(exitDaemon, err.Error())
 	}
-	return nil
+	return true, nil
 }
 
 type short struct {
@@ -378,7 +395,7 @@ func (c *console) bold(s string) string {
 	if !c.colour {
 		return s
 	}
-	return "\x1b[1m" + s + "\x1b[0m"
+	return styleBold + s + styleOff
 }
 
 // show what is new. An error ends the set-up.
@@ -465,6 +482,10 @@ func (c *console) pairing(p *setup.Pairing) {
 	if p.Desktop {
 		desktop = c.t("Desktop freigegeben", "desktop shared")
 	}
+	tmux := c.t("Sitzungen enden mit der Verbindung", "sessions end with the connection")
+	if p.Tmux {
+		tmux = c.t("Sitzungen laufen weiter (tmux)", "sessions keep running (tmux)")
+	}
 	n := c.bold
 	text := []string{
 		"",
@@ -477,12 +498,13 @@ func (c *console) pairing(p *setup.Pairing) {
 		"   " + p.Name,
 		"   " + c.t("Terminal mit Konto ", "terminal with the account ") + p.Account,
 		"   " + desktop,
+		"   " + tmux,
 		"",
 		n("2") + "  " + c.t("Lieber im Browser im Heimnetz: Taste 2", "Rather in the browser at home: key 2"),
 		n("3") + "  " + c.t("Einrichtungscode eintippen: Taste 3", "Type a setup code in: key 3"),
 	}
 	if c.tty == nil { // nobody can press a key
-		text = text[:11]
+		text = text[:12]
 	}
 	fmt.Fprintln(c.out)
 	var code []string
@@ -525,7 +547,7 @@ func terminalQR(rows []string) []string {
 	var out []string
 	for y := -4; y < n+4; y += 2 {
 		var b strings.Builder
-		b.WriteString("\x1b[38;5;16;48;5;231m")
+		b.WriteString(styleQR)
 		for x := -4; x < n+4; x++ {
 			switch up, down := black(x, y), black(x, y+1); {
 			case up && down:
@@ -538,28 +560,8 @@ func terminalQR(rows []string) []string {
 				b.WriteByte(' ')
 			}
 		}
-		b.WriteString("\x1b[0m")
+		b.WriteString(styleOff)
 		out = append(out, b.String())
 	}
 	return out
-}
-
-// defaultInterface: the one that leads to the internet over IPv4.
-func defaultInterface(root string) (string, error) {
-	b, err := os.ReadFile(filepath.Join(root, "proc/net/route")) // #nosec G304 -- a fixed path
-	if err != nil {
-		return "", err
-	}
-	best, name := -1, ""
-	for l := range strings.Lines(string(b)) {
-		// Iface Destination Gateway Flags RefCnt Use Metric Mask …
-		w := strings.Fields(l)
-		if len(w) < 8 || w[1] != "00000000" || w[7] != "00000000" || !utf8.ValidString(w[0]) {
-			continue
-		}
-		if m, err := strconv.Atoi(w[6]); err == nil && (best < 0 || m < best) {
-			best, name = m, w[0]
-		}
-	}
-	return name, nil
 }

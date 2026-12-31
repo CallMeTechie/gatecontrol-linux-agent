@@ -188,6 +188,9 @@ func (h *Helper) Settled() bool {
 	return !h.busy || h.stage >= stageVPN
 }
 
+// Busy: something is being done to the computer, or the tunnel is awaited.
+func (h *Helper) Busy() bool { h.mu.Lock(); defer h.mu.Unlock(); return h.busy }
+
 // Done: the computer is connected.
 func (h *Helper) Done() bool { h.mu.Lock(); defer h.mu.Unlock(); return h.state.Phase == PhaseDone }
 
@@ -291,7 +294,11 @@ func (h *Helper) answer(ctx context.Context, lan *LAN, op string, args json.RawM
 		if lan != nil {
 			o.Server = lan.Server // whatever the page says
 		}
-		if err := h.Pair(ctx, o); err != nil {
+		more := func() bool { return true }
+		if lan != nil {
+			more = lan.another
+		}
+		if err := h.pair(ctx, o, more); err != nil {
 			return nil, err
 		}
 		return h.State(), nil

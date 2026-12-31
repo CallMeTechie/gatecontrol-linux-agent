@@ -5,6 +5,7 @@ import (
 	"errors"
 	"net/http"
 	"net/http/httptest"
+	"net/netip"
 	"slices"
 	"strings"
 	"testing"
@@ -93,7 +94,16 @@ func TestUnits(t *testing.T) {
 			t.Errorf("missing: %s", p)
 		}
 	}
-	for _, a := range slices.Concat(web, helperUnit("/usr/bin/gatecontrol-agent", "de")) {
+	for name, unit := range map[string][]string{"web": web, "helper": helperUnit("/usr/bin/gatecontrol-agent", "de")} {
+		if !slices.Contains(unit, "--property=LimitCORE=0") {
+			t.Errorf("%s: a dump would hold secrets", name)
+		}
+	}
+	lan := webUnit("/usr/bin/gatecontrol-agent", &setup.Listen{Addr: netip.MustParseAddrPort("192.168.1.40:8765"), Net: netip.MustParsePrefix("192.168.1.40/24"), Until: "15:02", Lang: "de"})
+	if !slices.Contains(lan, "--property=IPAddressAllow=192.168.1.0/24") || slices.Contains(lan, "--property=IPAddressAllow=127.0.0.0/8") || !slices.Contains(lan, "--property=IPAddressDeny=any") {
+		t.Errorf("%v", lan)
+	}
+	for _, a := range slices.Concat(web, lan, helperUnit("/usr/bin/gatecontrol-agent", "de")) {
 		if strings.Contains(a, "Restart=") || strings.Contains(a, "WantedBy") || strings.Contains(a, "--uid=0") {
 			t.Error(a)
 		}

@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"errors"
+	"fmt"
 	"net"
 	"net/http"
 	"net/netip"
@@ -261,21 +262,37 @@ func TestOnlyNeighbours(t *testing.T) {
 }
 
 func TestLANAddress(t *testing.T) {
-	p := netip.MustParsePrefix
-	home := Interface{"eth0", true, []netip.Prefix{p("192.168.1.40/24"), p("2001:db8::1/64"), p("fe80::1/64")}}
+	p := func(l ...string) (out []netip.Prefix) {
+		for _, x := range l {
+			out = append(out, netip.MustParsePrefix(x))
+		}
+		return out
+	}
+	wire := func(name string, way bool, l ...string) Interface {
+		return Interface{Name: name, WayOut: way, Prefix: p(l...), Kind: "device", Ethernet: true, Broadcast: true}
+	}
+	as := func(i Interface, change func(*Interface)) Interface { change(&i); return i }
+	home, away := wire("eth0", true, "192.168.1.40/24", "2001:db8::1/64", "fe80::1/64"), wire("eth0", false, "192.168.1.40/24")
 	for name, c := range map[string]struct {
 		list []Interface
 		want string
 		err  error
 	}{
-		"at home":                       {[]Interface{{"lo", false, []netip.Prefix{p("127.0.0.1/8")}}, home}, "192.168.1.40/24", nil},
-		"next to docker and a tunnel":   {[]Interface{{"docker0", false, []netip.Prefix{p("172.17.0.1/16")}}, home, {"wg0", false, []netip.Prefix{p("100.64.1.2/32")}}}, "192.168.1.40/24", nil},
-		"a public address as well":      {[]Interface{home, {"eth1", false, []netip.Prefix{p("203.0.113.9/24")}}}, "", ErrPublic},
-		"only public":                   {[]Interface{{"eth0", true, []netip.Prefix{p("203.0.113.9/24")}}}, "", ErrPublic},
-		"private, but not the way out":  {[]Interface{{"docker0", false, []netip.Prefix{p("172.17.0.1/16")}}}, "", ErrNoLAN},
-		"the way out is another tunnel": {[]Interface{{"wg0", true, []netip.Prefix{p("10.8.0.2/32")}}}, "", ErrNoLAN},
-		"only IPv6":                     {[]Interface{{"eth0", true, []netip.Prefix{p("2001:db8::1/64")}}}, "", ErrNoLAN},
-		"nothing":                       {nil, "", ErrNoLAN},
+		"at home":                      {[]Interface{wire("lo", false, "127.0.0.1/8"), home}, "192.168.1.40/24", nil},
+		"over a bridge":                {[]Interface{away, as(wire("br0", true, "192.168.1.41/24"), func(i *Interface) { i.Kind = "bridge" })}, "192.168.1.41/24", nil},
+		"next to docker and a tunnel":  {[]Interface{wire("docker0", false, "172.17.0.1/16"), home, {Name: "wg0", Prefix: p("100.64.1.2/32"), Kind: "wireguard"}}, "192.168.1.40/24", nil},
+		"a public address as well":     {[]Interface{home, wire("eth1", false, "203.0.113.9/24")}, "", ErrPublic},
+		"only public":                  {[]Interface{wire("eth0", true, "203.0.113.9/24")}, "", ErrPublic},
+		"private, but not the way out": {[]Interface{wire("docker0", false, "172.17.0.1/16")}, "", ErrNoLAN},
+		"only IPv6":                    {[]Interface{wire("eth0", true, "2001:db8::1/64")}, "", ErrNoLAN},
+		"nothing":                      {nil, "", ErrNoLAN},
+		"the way out is a tunnel":      {[]Interface{away, {Name: "wg0", WayOut: true, Prefix: p("10.8.0.2/24"), Kind: "wireguard", PointToPoint: true}}, "", ErrVPN},
+		"one that looks like Ethernet": {[]Interface{away, as(wire("tap0", true, "10.8.0.2/24"), func(i *Interface) { i.Kind = "tuntap" })}, "", ErrVPN},
+		"another one of these":         {[]Interface{as(wire("gre0", true, "10.8.0.2/24"), func(i *Interface) { i.Kind = "gretap" })}, "", ErrVPN},
+		"half through a tunnel":        {[]Interface{home, as(wire("tun0", true, "10.8.0.2/24"), func(i *Interface) { i.Kind = "tuntap" })}, "", ErrVPN},
+		"two ways":                     {[]Interface{home, wire("eth1", true, "192.168.7.2/24")}, "", ErrVPN},
+		"no broadcast":                 {[]Interface{as(home, func(i *Interface) { i.Broadcast = false })}, "", ErrVPN},
+		"something unknown":            {[]Interface{as(home, func(i *Interface) { i.Kind = "unknown" })}, "", ErrVPN},
 	} {
 		got, err := LANAddress(c.list, t.TempDir())
 		if !errors.Is(err, c.err) || (err == nil && got.String() != c.want) {
@@ -440,5 +457,49 @@ func TestSomebodyInBetween(t *testing.T) {
 	}
 	if !strings.Contains(m.all(), `"phase":"done"`) || !strings.Contains(b.all(), "ssh demo") || strings.Contains(b.all(), "evil") {
 		t.Fatal(b.all())
+	}
+}
+
+// Confirmed under another name, then something on this computer was in the way: the second try keeps the confirmed name.
+func TestConfirmedNameStays(t *testing.T) {
+	b := &box{errs: map[string]error{"prepare": &prepare.Error{Code: prepare.SSHPasswords}}, progress: Progress{Connected: true, Registered: true}}
+	p := start(t, b).browser().in()
+	x := approved(order(nil))
+	x.a.Order.Name = "anderer"
+	b.reply(x)
+	p.do("POST", "/api/pair", order(nil), nil)
+	p.until("failed", func(s State) bool { return s.Problem != nil && s.Problem.Code == prepare.SSHPasswords })
+	time.Sleep(20 * time.Millisecond)
+	p.do("POST", "/api/pair", order(nil), nil)
+	if s := p.until("done", func(s State) bool { return s.Phase == PhaseDone }); s.Result.Name != "anderer" || !strings.Contains(b.all(), testCode+" anderer") {
+		t.Fatal(b.all())
+	}
+}
+
+// Whoever read the PIN along cannot use up the codes GateControl gives this address.
+func TestCodesInTheNetwork(t *testing.T) {
+	b := &box{}
+	r, l := lanRig(t, b, "127.0.5.6:18765")
+	p := r.neighbour()
+	_, m, _ := p.do("POST", "/api/pin", map[string]string{"pin": l.PIN}, nil)
+	p.session, _ = m["data"].(map[string]any)["session"].(string)
+	last := ""
+	for i := range LANCodes + 4 {
+		s, m, _ := p.do("POST", "/api/pair", order(func(o *Order) { o.Name = fmt.Sprintf("n%d", i) }), nil)
+		if (s == 200) != (i < LANCodes) || (s != 200 && m["code"] != "too_many") {
+			t.Fatal(i, s, m)
+		}
+		if s == 200 {
+			last = p.until("a code", func(s State) bool { return s.Pairing != nil }).Pairing.Code
+		}
+	}
+	if s := r.h.State(); len(b.asked) != LANCodes || s.Pairing == nil || s.Pairing.Code != last {
+		t.Fatalf("%d %+v", len(b.asked), s.Pairing) // the last one goes on waiting
+	}
+	// the console is not limited
+	ctx, stop := context.WithCancel(context.Background())
+	defer stop()
+	if err := r.h.Pair(ctx, order(nil)); err != nil || len(b.asked) != LANCodes+1 {
+		t.Fatal(err)
 	}
 }

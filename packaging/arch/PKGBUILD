@@ -49,4 +49,5 @@ package() {
   install -Dm644 docs/HANDBUCH.md "$pkgdir/usr/share/doc/$pkgname/HANDBUCH.md"
   install -Dm644 docs/HANDBOOK.md "$pkgdir/usr/share/doc/$pkgname/HANDBOOK.md"
   install -Dm644 LICENSE "$pkgdir/usr/share/licenses/$pkgname/LICENSE"
+  install -Dm644 packaging/THIRD-PARTY-LICENSES "$pkgdir/usr/share/licenses/$pkgname/THIRD-PARTY-LICENSES"
 }

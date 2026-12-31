@@ -62,16 +62,29 @@ func (c *Client) PairStart(ctx context.Context, r PairRequest) (*Pairing, error)
 		case http.StatusUnauthorized, http.StatusForbidden, http.StatusNotFound, http.StatusMethodNotAllowed:
 			return nil, ErrNoPairing
 		}
+		if e.Status >= 300 && e.Status < 400 { // sends strangers to its sign-in
+			return nil, ErrNoPairing
+		}
 		return nil, err
 	case errors.Is(err, errUnexpected), err == nil && (p.ID == "" || p.Secret == "" || !pairCode(p.Code)):
 		return nil, ErrNoPairing
 	case err != nil:
 		return nil, err
 	}
-	if u, err := url.Parse(p.Link); err != nil || u.Scheme != "https" || u.Host == "" || u.User != nil || len(p.Link) > 200 {
-		p.Link = c.Server + "/rechner-verbinden"
+	if !ownLink(p.Link, c.Server) {
+		p.Link = c.Server + "/login?returnTo=%2Frechner-verbinden"
 	}
 	return &p, nil
+}
+
+// ownLink: a plain address of this very server and nothing else.
+func ownLink(link, server string) bool {
+	if len(link) > 200 || strings.ContainsFunc(link, func(r rune) bool { return r <= ' ' || r > '~' }) {
+		return false
+	}
+	u, err := url.Parse(link)
+	s, err2 := url.Parse(server)
+	return err == nil && err2 == nil && u.Scheme == "https" && u.User == nil && u.Host != "" && strings.EqualFold(u.Host, s.Host)
 }
 
 func pairCode(s string) bool {

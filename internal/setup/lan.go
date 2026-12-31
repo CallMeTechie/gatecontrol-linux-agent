@@ -5,6 +5,7 @@ import (
 	"net/netip"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 )
 
@@ -13,6 +14,7 @@ const LANPort = 8765
 
 // Why the page may not open in the network.
 var (
+	ErrVPN    = errors.New("vpn")         // the way to the internet is a VPN, or may be one
 	ErrNoLAN  = errors.New("no_lan")      // no private address on the way to the internet
 	ErrPublic = errors.New("public")      // an address the whole internet reaches
 	ErrCloud  = errors.New("cloud")       // a rented server
@@ -21,9 +23,22 @@ var (
 
 // Interface of this computer.
 type Interface struct {
-	Name    string
-	Default bool // the way to the internet
-	Prefix  []netip.Prefix
+	Name   string
+	WayOut bool // the way to the internet leads through it
+	Prefix []netip.Prefix
+	// what it is
+	Kind         string // device (hardware), bridge, veth, …
+	Ethernet     bool
+	Broadcast    bool
+	PointToPoint bool
+}
+
+// kinds a home network has. Everything else may be the network of somebody else's VPN: a tunnel, also one that looks like Ethernet (tap,
+// gretap, vxlan), or something nobody knows here.
+var homeKinds = []string{"device", "bridge", "bond", "team", "vlan", "macvlan", "ipvlan", "veth"}
+
+func (i Interface) home() bool {
+	return i.Ethernet && i.Broadcast && !i.PointToPoint && slices.Contains(homeKinds, i.Kind)
 }
 
 var private4 = []netip.Prefix{netip.MustParsePrefix("10.0.0.0/8"), netip.MustParsePrefix("172.16.0.0/12"), netip.MustParsePrefix("192.168.0.0/16")}
@@ -46,13 +61,18 @@ func in4(a netip.Addr, l []netip.Prefix) bool {
 // the page never listens there.)
 func LANAddress(list []Interface, root string) (netip.Prefix, error) {
 	var found netip.Prefix
+	ways, foreign := 0, false
 	for _, i := range list {
+		if i.WayOut {
+			ways++
+			foreign = foreign || !i.home()
+		}
 		for _, p := range i.Prefix {
 			a := p.Addr()
 			switch {
 			case !a.Is4():
 			case in4(a, private4):
-				if i.Default && !found.IsValid() && p.Bits() <= 30 {
+				if i.WayOut && !found.IsValid() && p.Bits() <= 30 {
 					found = p
 				}
 			case !in4(a, other4):
@@ -60,7 +80,10 @@ func LANAddress(list []Interface, root string) (netip.Prefix, error) {
 			}
 		}
 	}
-	if !found.IsValid() {
+	switch {
+	case foreign, ways > 1:
+		return netip.Prefix{}, ErrVPN
+	case !found.IsValid():
 		return netip.Prefix{}, ErrNoLAN
 	}
 	if cloud(root) {

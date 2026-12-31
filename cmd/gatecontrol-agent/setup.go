@@ -22,6 +22,8 @@ import (
 	"strings"
 	"time"
 
+	"golang.org/x/sys/unix"
+
 	"github.com/CallMeTechie/gatecontrol-linux-agent/internal/agent"
 	"github.com/CallMeTechie/gatecontrol-linux-agent/internal/api"
 	"github.com/CallMeTechie/gatecontrol-linux-agent/internal/config"
@@ -75,6 +77,8 @@ func (a *app) setup(ctx context.Context, args []string) error {
 		a.lang = *lang
 	}
 	if len(pos) == 1 {
+		// (a setup code may be typed in: no dump of this program)
+		_ = unix.Setrlimit(unix.RLIMIT_CORE, &unix.Rlimit{})
 		return a.setupInConsole(ctx, pos[0], c)
 	}
 	if c.any() { // nothing of that is for the page on this computer
@@ -201,6 +205,7 @@ func (a *app) setupLink(ctx context.Context) (*setupAnswer, error) {
 func helperUnit(self, lang string) []string {
 	return []string{"--quiet", "--collect", "--unit=" + setupUnit, "--description=GateControl agent: set-up page (root helper)",
 		"--property=RuntimeMaxSec=2h", "--property=KillMode=mixed", "--property=TimeoutStopSec=2min", "--property=After=network.target", "--property=UMask=0022",
+		"--property=LimitCORE=0", // (a dump would hold the setup code or the access)
 		"--property=RuntimeDirectory=" + filepath.Base(setupRun), "--property=RuntimeDirectoryMode=0700",
 		"--", self, "setup-helper", "--lang", lang}
 }

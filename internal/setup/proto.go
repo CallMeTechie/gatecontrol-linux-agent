@@ -188,6 +188,7 @@ type Pairing struct {
 	Server  string   `json:"server"`
 	Name    string   `json:"name"`
 	Account string   `json:"account"`
+	Tmux    bool     `json:"tmux"`
 	Desktop bool     `json:"desktop"`
 }
 

@@ -24,6 +24,8 @@ jobs:
           version: v2.5.0
       - name: Tests (race)
         run: go test -race -count=1 ./...
+      - name: The licences of everything that is built in
+        run: go run ./scripts/licenses | diff - packaging/THIRD-PARTY-LICENSES
       - name: nftables ruleset is valid (nft -c)
         run: |
           sudo apt-get install -y --no-install-recommends nftables || (sudo apt-get update && sudo apt-get install -y --no-install-recommends nftables)
@@ -79,7 +81,7 @@ jobs:
           dpkg-deb --contents "$deb" | grep -q './usr/lib/systemd/system/gatecontrol-agent-ssh.path'
           dpkg-deb --contents "$deb" | grep -q './usr/lib/systemd/system/gatecontrol-agent-ssh.service'
           dpkg-deb --contents "$deb" | grep './usr/lib/systemd/system/gatecontrol-agent-keep-ssh.service' >/dev/null
-          for f in usr/lib/gatecontrol-agent/setup usr/share/applications/gatecontrol-agent-setup.desktop usr/share/polkit-1/actions/de.callmetechie.gatecontrol-agent.policy; do
+          for f in usr/share/licenses/gatecontrol-agent/THIRD-PARTY-LICENSES usr/lib/gatecontrol-agent/setup usr/share/applications/gatecontrol-agent-setup.desktop usr/share/polkit-1/actions/de.callmetechie.gatecontrol-agent.policy; do
             dpkg-deb --contents "$deb" | grep "./$f" >/dev/null
           done
       - uses: actions/upload-artifact@v4

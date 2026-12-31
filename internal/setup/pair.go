@@ -28,9 +28,10 @@ type pairs struct {
 
 // kept: confirmed, but something on this computer was in the way. The setup code is good for a while: nobody has to confirm twice.
 type kept struct {
-	order Order
-	code  string
-	until time.Time
+	order     Order // as it was asked for
+	confirmed Order // as it was confirmed
+	code      string
+	until     time.Time
 }
 
 func (p *pairs) stop() {
@@ -44,6 +45,11 @@ func (p *pairs) stop() {
 // Pair asks GateControl for a code to show, and connects when it was confirmed there: with what was confirmed, nothing else. Asked
 // again with the same choice it goes on with the code that waits.
 func (h *Helper) Pair(ctx context.Context, o Order) error {
+	return h.pair(ctx, o, func() bool { return true })
+}
+
+// pair: more says whether another code may be asked for.
+func (h *Helper) pair(ctx context.Context, o Order, more func() bool) error {
 	o.Code = ""
 	a, wrong := h.checked(&o)
 	if wrong != "" {
@@ -58,10 +64,16 @@ func (h *Helper) Pair(ctx context.Context, o Order) error {
 		h.mu.Unlock()
 		return nil
 	}
+	k := h.pairs.kept
+	again := k != nil && k.order == o && time.Now().Before(k.until)
+	if !again && !more() { // (the code that waits stays)
+		h.mu.Unlock()
+		return errors.New("too_many")
+	}
 	h.pairs.stop()
 	h.pairs.used, h.pairs.none = true, false
-	if k := h.pairs.kept; k != nil && k.order == o && time.Now().Before(k.until) {
-		h.begin(ctx, o, k.code)
+	if again {
+		h.begin(ctx, k.confirmed, k.code)
 		h.mu.Unlock()
 		return nil
 	}
@@ -89,7 +101,7 @@ func (h *Helper) Pair(ctx context.Context, o Order) error {
 		h.pairOver(err)
 		return nil
 	}
-	h.state = State{Phase: PhaseWaiting, Pairing: &Pairing{Code: p.Code, Link: p.Link, QR: QR(p.Link), Server: o.Server, Name: o.Name, Account: o.Account, Desktop: o.Desktop}}
+	h.state = State{Phase: PhaseWaiting, Pairing: &Pairing{Code: p.Code, Link: p.Link, QR: QR(p.Link), Server: o.Server, Name: o.Name, Account: o.Account, Tmux: o.Tmux, Desktop: o.Desktop}}
 	h.wg.Add(1)
 	go func() { defer h.wg.Done(); h.await(ctx, n, o, p) }()
 	return nil
@@ -169,7 +181,7 @@ func (h *Helper) confirmed(ctx context.Context, n int, o Order, a *api.PairAnswe
 	// (the context of the question ends with it, the work goes on)
 	h.pairs.n++
 	h.pairs.order, h.pairs.cancel = nil, nil
-	h.pairs.kept = &kept{order: asked, code: a.Code, until: time.Now().Add(9 * time.Minute)}
+	h.pairs.kept = &kept{order: asked, confirmed: o, code: a.Code, until: time.Now().Add(9 * time.Minute)}
 	h.Log.Info("confirmed in GateControl")
 	h.begin(ctx, o, a.Code)
 }
@@ -190,6 +202,10 @@ func (h *Helper) wasPaired() bool { h.mu.Lock(); defer h.mu.Unlock(); return h.p
 // PINTries: after so many wrong ones the page closes.
 const PINTries = 5
 
+// LANCodes: so many codes one page in the network may ask for. (GateControl gives an address only a few in a quarter of an hour, and
+// somebody who read the PIN along could use them up.)
+const LANCodes = 6
+
 // LAN is a page that is open in the network of this computer.
 type LAN struct {
 	Server string // fixed
@@ -198,6 +214,7 @@ type LAN struct {
 
 	mu     sync.Mutex
 	wrong  int
+	codes  int
 	opened bool
 	shut   chan struct{}
 }
@@ -215,6 +232,13 @@ func NewLAN(server string, until time.Time) *LAN {
 func (l *LAN) Shut() <-chan struct{} { return l.shut }
 
 func (l *LAN) isOpen() bool { l.mu.Lock(); defer l.mu.Unlock(); return l.opened }
+
+func (l *LAN) another() bool {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	l.codes++
+	return l.codes <= LANCodes
+}
 
 type pinAnswer struct {
 	OK    bool `json:"ok"`
