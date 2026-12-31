@@ -52,6 +52,9 @@ func (p Paths) WGFile() string    { return filepath.Join(p.State, "wg.json") }
 func (p Paths) StateFile() string { return filepath.Join(p.State, "state.json") }
 func (p Paths) Socket() string    { return filepath.Join(p.Run, "agent.sock") }
 
+// ClaudeSocket is for Claude Code, open to every account (package claude); agent.sock stays with root and its group.
+func (p Paths) ClaudeSocket() string { return filepath.Join(p.Run, "claude.sock") }
+
 // SSHAccounts is the local list of accounts GateControl's SSH line may go to (root only).
 func (p Paths) SSHAccounts() string { return filepath.Join(p.Etc, "ssh-accounts") }
 

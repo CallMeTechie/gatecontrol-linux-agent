@@ -22,6 +22,7 @@ import (
 	"net/http"
 	"net/url"
 	"os"
+	"strconv"
 	"strings"
 	"time"
 
@@ -36,6 +37,8 @@ type Error struct {
 	Status int
 	Code   string
 	Text   string
+	// RetryAfter: how long the server wants to be left alone (429), 0 when it did not say
+	RetryAfter time.Duration
 }
 
 func (e *Error) Error() string {
@@ -89,6 +92,7 @@ func (c *Client) headers(h http.Header) {
 	h.Set("User-Agent", version.UserAgent())
 	h.Set("X-Client-Platform", "linux")
 	h.Set("X-Client-Version", version.Version)
+	h.Set("X-Client-Features", "mcp") // `gatecontrol-agent mcp` is there
 	if c.Fingerprint != "" {
 		h.Set("X-Machine-Fingerprint", c.Fingerprint)
 	}
@@ -139,7 +143,7 @@ func (c *Client) Do(ctx context.Context, method, path string, body, out any) err
 		if code == "" || strings.Contains(code, " ") {
 			code = fmt.Sprintf("http_%d", res.StatusCode)
 		}
-		return &Error{Status: res.StatusCode, Code: code, Text: env.Error}
+		return &Error{Status: res.StatusCode, Code: code, Text: env.Error, RetryAfter: retryAfter(res.Header)}
 	}
 	if out != nil {
 		if err := json.Unmarshal(raw, out); err != nil {
@@ -272,4 +276,13 @@ func (c *Client) Plugin(ctx context.Context, method, path string, body, out any)
 // Ack confirms push deliveries.
 func (c *Client) Ack(ctx context.Context, seqs []int64) error {
 	return c.Do(ctx, http.MethodPost, "/api/v1/client/push/ack", map[string]any{"seqs": seqs, "state": "delivered"}, nil)
+}
+
+// retryAfter in seconds; the form with a date is not used by GateControl.
+func retryAfter(h http.Header) time.Duration {
+	n, err := strconv.Atoi(strings.TrimSpace(h.Get("Retry-After")))
+	if err != nil || n <= 0 || n > 86400 {
+		return 0
+	}
+	return time.Duration(n) * time.Second
 }

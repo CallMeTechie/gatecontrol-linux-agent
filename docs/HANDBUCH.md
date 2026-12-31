@@ -240,3 +240,24 @@ Paketquelle.
 | Schlüssel bleibt „noch nicht eingetragen“ | `systemctl status gatecontrol-agent-ssh.path` (muss aktiv sein: `sudo systemctl enable --now gatecontrol-agent-ssh.path`) |
 
 Exit-Codes der CLI: 0 ok, 1 Bedienfehler, 2 vom Server abgelehnt, 3 Netz, 4 nicht eingerichtet, 5 Dienst nicht erreichbar.
+
+## 11. Claude Code
+
+Läuft Claude Code auf diesem Rechner, kann es in GateControl nachsehen, wenn du es erlaubst. Schalte den Zugang in
+GateControl beim Rechner unter **„Claude Code“** ein. Führe dann mit genau dem Konto, das du dort angibst, diesen Befehl aus:
+
+```
+claude mcp add --scope user gatecontrol -- gatecontrol-agent mcp
+```
+
+Danach Claude Code neu starten. `gatecontrol-agent mcp` startet Claude Code selbst, von Hand brauchst du es nicht.
+
+- Ein Schlüssel steht nirgends. Der Dienst holt ihn für dieses Konto, behält ihn im Speicher und gibt ihn nicht an Claude Code.
+- `root` und Konten von Diensten nimmt der Agent nicht an. Auch Konten aus einem Verzeichnis (LDAP, sssd) und von systemd-homed
+  gehen noch nicht, nur lokale.
+- Es geht nur über das VPN und nur mit dem richtigen Zertifikat deines GateControl.
+- Der Dienst hat dafür einen eigenen Socket, `/run/gatecontrol-agent/claude.sock`. Jedes Konto darf ihn öffnen, wer es ist, sagt der
+  Kernel. Der Socket für Codes und Freigaben bleibt bei root und der Gruppe `gatecontrol`.
+
+Jedes Programm in deinem Konto kann diesen Weg mitbenutzen. Das gilt auch für einen Container, in den du `/run` oder den Socket
+einbindest und der unter der Nummer deines Kontos läuft: Für den Agenten ist er dann du. Binde beides nur ein, wenn du das willst. Ausschalten und stoppen kannst du jederzeit in GateControl.
