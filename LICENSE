@@ -5,4 +5,4 @@ UNLICENSED / private — the same terms as the other GateControl repositories
 copy, modify or distribute this software except as agreed with CallMeTechie.
 
 Third-party Go modules keep their own licences (see go.mod): wgctrl (MIT),
-vishvananda/netlink (Apache-2.0), golang.org/x/* (BSD-3-Clause).
+vishvananda/netlink (Apache-2.0), golang.org/x/* and rsc.io/qr (BSD-3-Clause).
