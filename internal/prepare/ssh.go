@@ -44,11 +44,12 @@ func (s *System) leftOver(ctx context.Context, unit string) bool {
 	return false
 }
 
-// sshRuns: SSH that somebody may rely on, wherever its sshd and its unit come from.
+// sshRuns: SSH that somebody may rely on, wherever its sshd and its unit come from. A service that runs always counts, also when its
+// unit is gone: only a socket can be active with nothing behind it.
 func (s *System) sshRuns(ctx context.Context) bool {
 	_, _ = s.Run(ctx, "systemctl", "daemon-reload")
 	for _, u := range sshUnits {
-		if _, err := s.Run(ctx, "systemctl", "is-active", "--quiet", u); err == nil && s.loadState(ctx, u) == "loaded" {
+		if _, err := s.Run(ctx, "systemctl", "is-active", "--quiet", u); err == nil && (strings.HasSuffix(u, ".service") || s.loadState(ctx, u) == "loaded") {
 			return true
 		}
 	}
