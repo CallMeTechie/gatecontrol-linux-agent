@@ -19,7 +19,8 @@ NoNewPrivileges=yes
 StateDirectory=gatecontrol-agent
 StateDirectoryMode=0750
 RuntimeDirectory=gatecontrol-agent
-RuntimeDirectoryMode=0750
+# every account may pass through to claude.sock (it says who is there); agent.sock itself is only for root and the group
+RuntimeDirectoryMode=0751
 UMask=0077
 ProtectSystem=strict
 ProtectHome=yes

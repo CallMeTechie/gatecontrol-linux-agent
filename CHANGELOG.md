@@ -6,6 +6,10 @@ Releases entstehen automatisch beim Merge auf `main` (`.github/workflows/release
 
 ## [Unreleased]
 
+* **Claude Code verbinden.** Claude Code auf diesem Rechner kann über den Agenten in GateControl nachsehen, wenn du es dort erlaubst
+  (`gatecontrol-agent mcp`, Handbuch Abschnitt 11). Es braucht dafür keinen Schlüssel und kein root, und es geht nur über das VPN.
+  Voraussetzung ist ein GateControl, das die Seite „Claude Code“ hat. · Claude Code on this computer can look things up in GateControl
+  through the agent, once you allow it there.
 * **Einrichtungsseite im Browser.** Nach der Installation des Pakets verbindet der Menüeintrag „GateControl einrichten“ (oder
   `sudo gatecontrol-agent setup`) den Rechner in vier Schritten: Name und Konto wählen, Adresse und Code aus GateControl eingeben,
   zusehen, fertig. Fehlende Programme installiert sie selbst. Klappt etwas nicht, steht da, woran es liegt und was hilft.

@@ -160,3 +160,22 @@ lines from every released account and all files (the list of released accounts t
 ## 9. Errors
 
 Exit codes:
+
+## 10. Claude Code
+
+If Claude Code runs on this computer, it can look things up in GateControl when you allow it. Switch the access on in
+GateControl, at the computer under **“Claude Code”**. Then run this command with exactly the account you gave there:
+
+```
+claude mcp add --scope user gatecontrol -- gatecontrol-agent mcp
+```
+
+Restart Claude Code after that. Claude Code starts `gatecontrol-agent mcp` itself, you do not need it by hand.
+
+- There is no key anywhere. The service gets one for this account, keeps it in memory and does not give it to Claude Code.
+- The agent does not accept `root` and accounts of services.
+- It works only through the VPN and only with the right certificate of your GateControl.
+- The service has a socket of its own for it, `/run/gatecontrol-agent/claude.sock`. Every account may open it, the kernel says
+  which one it is. The socket for codes and shares stays with root and the group `gatecontrol`.
+
+Every program in your account can use this way as well. You can switch it off or stop it in GateControl at any time.

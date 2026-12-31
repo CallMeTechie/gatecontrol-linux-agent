@@ -116,6 +116,7 @@ func (a *Agent) Run(ctx context.Context) error {
 	start(a.registerLoop)
 	start(a.pushLoop)
 	start(a.configLoop)
+	start(a.claudeLoop)
 	start(func(ctx context.Context) {
 		if err := ctl.Serve(ctx, a.Store.P.Socket(), a.handle); err != nil {
 			a.Log.Error("control socket failed", "err", err)

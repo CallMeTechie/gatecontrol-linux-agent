@@ -89,6 +89,7 @@ func (c *Client) headers(h http.Header) {
 	h.Set("User-Agent", version.UserAgent())
 	h.Set("X-Client-Platform", "linux")
 	h.Set("X-Client-Version", version.Version)
+	h.Set("X-Client-Features", "mcp") // `gatecontrol-agent mcp` is there
 	if c.Fingerprint != "" {
 		h.Set("X-Machine-Fingerprint", c.Fingerprint)
 	}
