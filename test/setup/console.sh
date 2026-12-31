@@ -103,13 +103,14 @@ sh_box 'cd /sys/class/dmi/id 2>/dev/null && head -n 1 sys_vendor product_name ch
 rented() { console 6 '' "$gate" --name nein --lan; has 'gemieteter Rechner'; hasnt 'PIN '; ! sh_box 'ss -Htln' | grep ':8765 ' >/dev/null || fail 'the port is open'; }
 if [ -n "${GC_TEST_RENTED:-}" ]; then rented; echo 'ok: noticed by itself'; fi
 machine() { # <vendor> <product> <tag of the case>
-  sh_box "umount /sys/class 2>/dev/null; rm -rf /cover; mkdir -p /cover/dmi/id; chmod -R 755 /cover; cp -a /sys/class/net /cover/
-    echo '$1' >/cover/dmi/id/sys_vendor; echo '$2' >/cover/dmi/id/product_name; echo '$3' >/cover/dmi/id/chassis_asset_tag; mount --bind /cover /sys/class" || fail 'cannot cover it'
+  sh_box "umount -R /sys/class 2>/dev/null; umount /cover/net 2>/dev/null; rm -rf /cover; mkdir -p /cover/dmi/id /cover/net; chmod -R 755 /cover; mount --bind /sys/class/net /cover/net
+    echo '$1' >/cover/dmi/id/sys_vendor; echo '$2' >/cover/dmi/id/product_name; echo '$3' >/cover/dmi/id/chassis_asset_tag; mount --rbind /cover /sys/class" || fail 'cannot cover it'
 }
 machine 'Microsoft Corporation' 'Virtual Machine' '7783-7084-3265-9085-8269-3286-77'; rented
 machine 'Hetzner' 'vServer' ''; rented
 nothing_left 'a rented computer'
 machine 'LENOVO' 'ThinkCentre' 'No Asset Information' # from here on a computer at home
+in_box test -e /sys/class/net/eth0 || fail 'the interfaces are covered too'
 
 say 'stopped while it waits (Ctrl+C), and the terminal goes away'
 console 3 '' "$gate"
@@ -157,7 +158,21 @@ in_box ip tuntap add mode tap name tap9 && sh_box 'ip addr add 10.77.0.2/24 dev 
 sh_box 'ip route add 0.0.0.0/1 via 10.77.0.1 dev tap9 onlink; ip route add 128.0.0.0/1 via 10.77.0.1 dev tap9 onlink'; vpn 'two halves'
 sh_box 'ip route del 128.0.0.0/1 dev tap9'; vpn 'one half'
 sh_box 'ip route del 0.0.0.0/1 dev tap9; ip route add default via 10.77.0.1 dev tap9 onlink table 77; ip rule add not fwmark 77 table 77 pref 100; ip rule add to 172.16.0.0/12 table main pref 90'; vpn 'a table of its own'
-sh_box 'ip rule del pref 100; ip rule del pref 90; ip link del tap9'
+sh_box 'ip rule del pref 100; ip rule del pref 90; ip addr flush dev tap9'
+# what stands on such a device is no home network either
+over() { # <what> <commands that make br9>
+  sh_box "$2 && ip addr add 10.77.0.2/24 dev br9 && ip link set br9 up && ip route add 0.0.0.0/1 via 10.77.0.1 dev br9 onlink && ip route add 128.0.0.0/1 via 10.77.0.1 dev br9 onlink" >"$work/out" 2>&1 || { cat "$work/out"; fail "cannot make $1"; }
+  vpn "$1"
+  sh_box 'ip link del br9'
+}
+over 'macvlan on tap' 'ip link add br9 link tap9 type macvlan'
+over 'a bridge with VXLAN' 'ip link add vx9 type vxlan id 9 dstport 4789 remote 192.0.2.9 dev eth0 && ip link set vx9 up && ip link add br9 type bridge && ip link set vx9 master br9'
+sh_box 'ip link del vx9'
+over 'a bridge with tap and another card' 'ip link add ve9 type veth peer name ve8 && ip link set ve9 up && ip link set ve8 up && ip link add br9 type bridge && ip link set ve9 master br9 && ip link set tap9 master br9'
+# next to the way to the internet they do not matter (docker, virtual machines)
+sh_box 'ip link add br9 type bridge && ip link set tap9 master br9 && ip link set br9 up && ip addr add 10.77.0.1/24 dev br9; ip link add docker9 type bridge && ip addr add 10.78.0.1/16 dev docker9 && ip link set docker9 up'
+console 6 '' "$gate" --name wartet --lan; has "Einrichtungsseite geöffnet: http://$address:8765"
+sh_box 'ip link del br9; ip link del docker9; ip link del ve9; ip link del tap9'
 nothing_left 'a VPN'
 
 say 'what sudo sends to the terminal by itself, without the agent'

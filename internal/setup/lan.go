@@ -38,8 +38,11 @@ type Interface struct {
 var homeKinds = []string{"device", "bridge", "bond", "team", "vlan", "macvlan", "ipvlan", "veth"}
 
 func (i Interface) home() bool {
-	return i.Ethernet && i.Broadcast && !i.PointToPoint && slices.Contains(homeKinds, i.Kind)
+	return i.Ethernet && i.Broadcast && !i.PointToPoint && HomeKind(i.Kind)
 }
+
+// HomeKind of an interface: one a home network has.
+func HomeKind(kind string) bool { return slices.Contains(homeKinds, kind) }
 
 var private4 = []netip.Prefix{netip.MustParsePrefix("10.0.0.0/8"), netip.MustParsePrefix("172.16.0.0/12"), netip.MustParsePrefix("192.168.0.0/16")}
 

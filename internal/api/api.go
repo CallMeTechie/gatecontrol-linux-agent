@@ -103,8 +103,8 @@ func (c *Client) headers(h http.Header) {
 	}
 }
 
-// oneLine: what a server says about a problem goes into one line of ours.
-func oneLine(s string) string {
+// OneLine: words of a server go into one line of ours, whatever is in them.
+func OneLine(s string) string {
 	s = strings.Join(strings.Fields(s), " ")
 	if r := []rune(s); len(r) > 300 {
 		s = string(r[:300]) + "…"
@@ -155,7 +155,7 @@ func (c *Client) Do(ctx context.Context, method, path string, body, out any) err
 		if code == "" || strings.Trim(code, "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_-.:") != "" {
 			code = fmt.Sprintf("http_%d", res.StatusCode)
 		}
-		return &Error{Status: res.StatusCode, Code: code, Text: oneLine(env.Error), Field: env.Field, RetryAfter: retryAfter(res.Header)}
+		return &Error{Status: res.StatusCode, Code: code, Text: OneLine(env.Error), Field: env.Field, RetryAfter: retryAfter(res.Header)}
 	}
 	if out != nil {
 		if err := json.Unmarshal(raw, out); err != nil {

@@ -6,6 +6,8 @@ import (
 	"net/netip"
 	"os"
 	"path/filepath"
+	"slices"
+	"strings"
 
 	"github.com/vishvananda/netlink"
 
@@ -30,13 +32,17 @@ func interfaces() ([]setup.Interface, error) {
 	if err != nil {
 		return nil, err
 	}
+	kinds := map[string]string{}
+	for _, l := range links {
+		kinds[l.Attrs().Name] = l.Type()
+	}
 	var out []setup.Interface
 	for _, l := range links {
 		at := l.Attrs()
 		if at.Flags&net.FlagUp == 0 {
 			continue
 		}
-		x := setup.Interface{Name: at.Name, WayOut: way[at.Index], Kind: linkKind("/", l), Ethernet: at.EncapType == "ether",
+		x := setup.Interface{Name: at.Name, WayOut: way[at.Index], Kind: linkKind("/", at.Name, kinds), Ethernet: at.EncapType == "ether",
 			Broadcast: at.Flags&net.FlagBroadcast != 0, PointToPoint: at.Flags&net.FlagPointToPoint != 0}
 		addrs, err := netlink.AddrList(l, netlink.FAMILY_V4)
 		if err != nil {
@@ -53,31 +59,52 @@ func interfaces() ([]setup.Interface, error) {
 	return out, nil
 }
 
+// stacked: kinds that stand on other interfaces
+var stacked = []string{"bridge", "bond", "team", "vlan", "macvlan", "ipvlan"}
+
 // linkKind: what the kernel calls it (bridge, vlan, wireguard, …), and more exactly where that says too little: "device" only for real
-// hardware, "tuntap" also for a bridge that has nothing but such.
-func linkKind(root string, l netlink.Link) string {
-	dir := filepath.Join(root, "sys/class/net", l.Attrs().Name)
-	there := func(p ...string) bool {
-		_, err := os.Stat(filepath.Join(append([]string{root, "sys/class/net"}, p...)...))
-		return err == nil
-	}
-	name, kind := l.Attrs().Name, l.Type()
+// hardware, and for one that stands on others (a bridge on its ports, a VLAN on its card) the first of them, down to the bottom, that
+// does not belong to a home network. What cannot be seen is "unknown".
+func linkKind(root, name string, kinds map[string]string) string {
+	return linkKindIn(root, name, kinds, map[string]bool{})
+}
+
+func linkKindIn(root, name string, kinds map[string]string, seen map[string]bool) string {
+	dir := filepath.Join(root, "sys/class/net", name)
+	there := func(f string) bool { _, err := os.Stat(filepath.Join(dir, f)); return err == nil }
+	kind := kinds[name]
 	switch {
-	case there(name, "tun_flags"):
+	case there("tun_flags"):
 		return "tuntap"
-	case kind == "device" && !there(name, "device"):
+	case kind == "", kind == "device" && !there("device"):
 		return "unknown"
-	case kind == "bridge":
-		ports, err := os.ReadDir(filepath.Join(dir, "brif"))
-		if err != nil {
-			return "unknown"
+	}
+	seen[name] = true
+	var below []string
+	list, err := os.ReadDir(dir)
+	if err != nil {
+		return "unknown"
+	}
+	for _, f := range list {
+		if n, ok := strings.CutPrefix(f.Name(), "lower_"); ok {
+			below = append(below, n)
 		}
-		for _, p := range ports {
-			if !there(p.Name(), "tun_flags") {
-				return kind
-			}
+	}
+	if ports, err := os.ReadDir(filepath.Join(dir, "brif")); err == nil {
+		for _, f := range ports {
+			below = append(below, f.Name())
 		}
-		return "tuntap"
+	}
+	if len(below) == 0 && slices.Contains(stacked, kind) {
+		return "unknown"
+	}
+	for _, n := range below {
+		if seen[n] {
+			continue
+		}
+		if k := linkKindIn(root, n, kinds, seen); !setup.HomeKind(k) {
+			return k
+		}
 	}
 	return kind
 }

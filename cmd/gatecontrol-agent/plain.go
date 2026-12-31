@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"io"
 	"slices"
+	"sync"
 	"unicode"
 	"unicode/utf8"
 )
@@ -13,7 +14,8 @@ import (
 // console itself get through.
 type plain struct {
 	w    io.Writer
-	rest []byte // the beginning of a character
+	mu   sync.Mutex // (the log writes from everywhere)
+	rest []byte     // the beginning of a character
 }
 
 // what the console uses (setup_console.go)
@@ -26,6 +28,8 @@ const (
 var styles = []string{styleBold, styleOff, styleQR}
 
 func (p *plain) Write(b []byte) (int, error) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
 	in := append(p.rest, b...)
 	p.rest = nil
 	out := make([]byte, 0, len(in))

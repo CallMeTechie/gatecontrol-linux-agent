@@ -296,6 +296,12 @@ func (h *Helper) answer(ctx context.Context, lan *LAN, op string, args json.RawM
 		}
 		more := func() bool { return true }
 		if lan != nil {
+			// a choice that does not work is only said to the page: the code that waits stays (anybody who read the PIN along could
+			// end it otherwise, as often as they like)
+			x := o
+			if _, wrong := h.checked(&x); wrong != "" {
+				return State{Phase: PhaseFailed, Problem: h.problem(wrong)}, nil
+			}
 			more = lan.another
 		}
 		if err := h.pair(ctx, o, more); err != nil {

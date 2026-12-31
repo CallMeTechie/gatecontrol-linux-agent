@@ -430,8 +430,11 @@ func TestSomebodyInBetween(t *testing.T) {
 	m.set(func(b []byte) []byte {
 		return bytes.Replace(b, []byte(`"account":"gcwartung"`), []byte(`"account":"root"     `), 1)
 	}, nil)
-	victim.do("POST", "/api/pair", order(func(o *Order) { o.Account = NewAccount }), nil)
-	if s := r.h.State(); s.Problem == nil || s.Problem.Code != "account_invalid" {
+	waits := r.h.State().Pairing.Code
+	if _, x, _ := victim.do("POST", "/api/pair", order(func(o *Order) { o.Account = NewAccount }), nil); !strings.Contains(toJSON(x), "account_invalid") {
+		t.Fatal(x)
+	}
+	if s := r.h.State(); s.Phase != PhaseWaiting || s.Pairing == nil || s.Pairing.Code != waits {
 		t.Fatalf("%+v", s)
 	}
 
@@ -495,6 +498,15 @@ func TestCodesInTheNetwork(t *testing.T) {
 	}
 	if s := r.h.State(); len(b.asked) != LANCodes || s.Pairing == nil || s.Pairing.Code != last {
 		t.Fatalf("%d %+v", len(b.asked), s.Pairing) // the last one goes on waiting
+	}
+	// a choice that does not work is said, and the code goes on waiting
+	for _, change := range []func(o *Order){func(o *Order) { o.Name = "" }, func(o *Order) { o.Name = "a\nb" }, func(o *Order) { o.Account = "root" }} {
+		if st, m, _ := p.do("POST", "/api/pair", order(change), nil); st != 200 || !strings.Contains(toJSON(m), `"phase":"failed"`) || !strings.Contains(toJSON(m), "_invalid") {
+			t.Fatal(st, m)
+		}
+	}
+	if s := r.h.State(); s.Phase != PhaseWaiting || s.Pairing == nil || s.Pairing.Code != last || s.Problem != nil {
+		t.Fatalf("%+v", s)
 	}
 	// the console is not limited
 	ctx, stop := context.WithCancel(context.Background())
