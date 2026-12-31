@@ -323,6 +323,16 @@ if sh_box 'command -v apt-get' >/dev/null; then
   ssh_as off asis
 fi
 
+say 'the service can read its settings at every moment, also while they are written'
+# (it starts right after signing in, and the share writes them then: refused once, it is gone for a while)
+sh_box 'printf "{\"server\": \"https://gate.example.test\", \"name\": \"x\"}" >/etc/gatecontrol-agent/agent.json; chown root:gatecontrol /etc/gatecontrol-agent/agent.json; chmod 640 /etc/gatecontrol-agent/agent.json; rm -f /tmp/enough'
+docker exec -u gatecontrol "$box" sh -c 'n=0; while [ ! -e /tmp/enough ]; do cat /etc/gatecontrol-agent/agent.json >/dev/null || exit 1; n=$((n + 1)); done; [ $n -gt 50 ]' >"$work/out" 2>&1 &
+reader=$!
+for _ in $(seq 150); do in_box gatecontrol-agent confirm code >/dev/null 2>&1 || true; in_box gatecontrol-agent confirm ask >/dev/null 2>&1 || true; kill -0 "$reader" 2>/dev/null || break; done
+sh_box 'touch /tmp/enough'
+wait "$reader" || fail 'refused while they were written'
+sh_box 'rm -f /etc/gatecontrol-agent/agent.json /tmp/enough'
+
 say 'stopped while the code is redeemed: signing in and the share are finished, then the page goes on there'
 # (network-online.target never comes, as with systemd-networkd-wait-online next to another network service)
 sh_box 'printf "[Unit]\nDefaultDependencies=no\nBefore=network-online.target\n[Service]\nType=oneshot\nTimeoutStartSec=infinity\nExecStart=/bin/sleep 900\n" >/etc/systemd/system/never-online.service

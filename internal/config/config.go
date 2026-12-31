@@ -21,6 +21,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"syscall"
 )
 
 // Paths of the agent.
@@ -241,7 +242,8 @@ func readJSON(path string, v any) error {
 	return json.Unmarshal(b, v)
 }
 
-// WriteFileAtomic writes via a temp file in the same directory and renames it.
+// WriteFileAtomic writes via a temp file in the same directory and renames it. A file that is there keeps its owner and group, from
+// the first moment: the service may read it just now, and between a rename and a chown it would be refused.
 func WriteFileAtomic(path string, data []byte, mode os.FileMode) error {
 	dir := filepath.Dir(path)
 	f, err := os.CreateTemp(dir, "."+filepath.Base(path)+".*")
@@ -250,6 +252,16 @@ func WriteFileAtomic(path string, data []byte, mode os.FileMode) error {
 	}
 	tmp := f.Name()
 	defer func() { _ = os.Remove(tmp) }()
+	if os.Geteuid() == 0 { // (the service writes only its own files, and systemd ends it for the mere try)
+		if fi, err := os.Lstat(path); err == nil && fi.Mode().IsRegular() {
+			if st, ok := fi.Sys().(*syscall.Stat_t); ok {
+				if err := f.Chown(int(st.Uid), int(st.Gid)); err != nil {
+					_ = f.Close()
+					return err
+				}
+			}
+		}
+	}
 	if err := f.Chmod(mode); err != nil {
 		_ = f.Close()
 		return err
