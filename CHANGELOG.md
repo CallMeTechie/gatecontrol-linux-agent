@@ -4,7 +4,7 @@ Releases entstehen automatisch beim Merge auf `main` (`.github/workflows/release
 `[Unreleased]` wird dabei zur Version. · Releases are made automatically on a merge to `main`; the
 `[Unreleased]` section then becomes the version.
 
-## [Unreleased]
+## [1.5.0] — 2026-12-31
 
 * **Am Handy bestätigen statt abtippen.** Die Einrichtungsseite zeigt jetzt einen Code und einen QR-Code. Du bestätigst in GateControl, dort
   stehen Name, Konto und Desktop. Der Einrichtungscode geht weiterhin. Braucht ein GateControl mit „Rechner verbinden“; bei einem älteren
