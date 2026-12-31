@@ -4,7 +4,7 @@ Releases entstehen automatisch beim Merge auf `main` (`.github/workflows/release
 `[Unreleased]` wird dabei zur Version. · Releases are made automatically on a merge to `main`; the
 `[Unreleased]` section then becomes the version.
 
-## [Unreleased]
+## [1.3.0] — 2026-12-31
 
 * **Einrichtungsseite im Browser.** Nach der Installation des Pakets verbindet der Menüeintrag „GateControl einrichten“ (oder
   `sudo gatecontrol-agent setup`) den Rechner in vier Schritten: Name und Konto wählen, Adresse und Code aus GateControl eingeben,
