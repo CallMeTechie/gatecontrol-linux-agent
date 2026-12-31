@@ -4,7 +4,7 @@ Releases entstehen automatisch beim Merge auf `main` (`.github/workflows/release
 `[Unreleased]` wird dabei zur Version. · Releases are made automatically on a merge to `main`; the
 `[Unreleased]` section then becomes the version.
 
-## [Unreleased]
+## [1.3.1] — 2026-12-31
 
 * Ein laufender SSH-Dienst gilt der Einrichtungsseite immer als genutzt und bleibt unberührt, auch wenn seine Unit-Datei gelöscht wurde.
 * Der Dienst kann seine Einstellungen jederzeit lesen, auch während sie geschrieben werden. Bisher konnte er direkt nach der Anmeldung
