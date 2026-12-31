@@ -35,6 +35,8 @@ RestrictNamespaces=yes
 SystemCallArchitectures=native
 SystemCallFilter=@system-service
 SystemCallFilter=~@resources @mount @swap @reboot @module @raw-io @clock @debug @cpu-emulation @obsolete
+# (a package manager that tries something else is told no, not killed)
+SystemCallErrorNumber=EPERM
 Environment=GATECONTROL_AGENT_LOG=info HOME=/root
 
 [Install]

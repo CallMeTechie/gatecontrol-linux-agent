@@ -64,6 +64,11 @@ jobs:
             NFPM_ARCH=${{ matrix.goarch }} nfpm package -p archlinux -t dist/
             NFPM_ARCH=${{ matrix.goarch }} nfpm package -p rpm -t dist/
           fi
+          if [ "$GOARCH_PKG" = amd64 ]; then # the same with a higher version, for the test of the update
+            mkdir dist-next
+            VERSION=99.0.0 NFPM_ARCH=amd64 nfpm package -p deb -t dist-next/
+            VERSION=99.0.0 NFPM_ARCH=amd64 nfpm package -p rpm -t dist-next/
+          fi
           rm -rf dist/stage
           ls -l dist/
       - name: Check the .deb
@@ -86,6 +91,14 @@ jobs:
             dist/*.rpm
           if-no-files-found: error
           retention-days: 14
+
+      - uses: actions/upload-artifact@v4
+        if: matrix.goarch == 'amd64'
+        with:
+          name: packages-next
+          path: dist-next/*
+          if-no-files-found: error
+          retention-days: 3
 
   systemd-unit:
     runs-on: ubuntu-latest
@@ -179,7 +192,7 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - uses: actions/download-artifact@v4
-        with: { name: packages-amd64, path: dist }
+        with: { name: packages-next, path: dist }
       - name: 1.2.0, then this version, then autoremove
         env:
           BASE: ${{ matrix.base }}

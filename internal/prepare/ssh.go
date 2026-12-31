@@ -26,14 +26,51 @@ const dropin = "/etc/ssh/sshd_config.d/01-gatecontrol.conf"
 
 const dropinText = "# GateControl (agent.sh): SSH was not running before. Keys only, no passwords.\nPasswordAuthentication no\nKbdInteractiveAuthentication no\n"
 
-// sshRuns: SSH that somebody may rely on. (After `apt remove openssh-server` Ubuntu leaves ssh.socket active until the next start,
-// with nothing behind it: that is a computer without SSH, and what comes now is checked like everywhere else.)
-func (s *System) sshRuns(ctx context.Context) bool {
-	if !s.have("sshd") {
-		return false
+func (s *System) loadState(ctx context.Context, unit string) string {
+	out, _ := s.Run(ctx, "systemctl", "show", "-p", "LoadState", "--value", unit)
+	return strings.TrimSpace(out)
+}
+
+// leftOver: only the rest of a removed package? Its units say not-found, also while one is still active (Ubuntu: ssh.socket, until
+// the next start of the computer, with nothing behind it). Ubuntu 22.04 locks them instead and notes that it was the package.
+func (s *System) leftOver(ctx context.Context, unit string) bool {
+	switch s.loadState(ctx, unit) {
+	case "not-found":
+		return true
+	case "masked":
+		_, err := os.Lstat(s.path("/var/lib/systemd/deb-systemd-helper-masked/" + unit))
+		return err == nil && !s.have("sshd")
 	}
-	_, err := s.Run(ctx, "systemctl", append([]string{"is-active", "--quiet"}, sshUnits...)...)
-	return err == nil
+	return false
+}
+
+// sshRuns: SSH that somebody may rely on, wherever its sshd and its unit come from.
+func (s *System) sshRuns(ctx context.Context) bool {
+	_, _ = s.Run(ctx, "systemctl", "daemon-reload")
+	for _, u := range sshUnits {
+		if _, err := s.Run(ctx, "systemctl", "is-active", "--quiet", u); err == nil && s.loadState(ctx, u) == "loaded" {
+			return true
+		}
+	}
+	return false
+}
+
+func (s *System) anyActive(ctx context.Context, units []string) bool {
+	return slices.ContainsFunc(units, func(u string) bool {
+		_, err := s.Run(ctx, "systemctl", "is-active", "--quiet", u)
+		return err == nil
+	})
+}
+
+var port22 = regexp.MustCompile(`(?m)^ *\d+: [0-9A-F]+:0016 [0-9A-F]+:0000 0A `) // (0A: it listens)
+
+func (s *System) portTaken() bool {
+	for _, f := range []string{"/proc/net/tcp", "/proc/net/tcp6"} {
+		if b, err := os.ReadFile(s.path(f)); err == nil && port22.Match(b) { // #nosec G304 -- fixed paths
+			return true
+		}
+	}
+	return false
 }
 
 // units: what systemd says about each (enabled, disabled, masked, alias, …; "" there is none).
@@ -71,11 +108,22 @@ func nothing() {}
 // bringUpSSH, where it does not run. install brings the missing packages. undo is never nil.
 func (s *System) bringUpSSH(ctx context.Context, install func() error) (undo func(), err error) {
 	installed := s.have("sshd")
-	before := map[string]string{} // (without a server nothing was switched on, whatever links it left behind)
-	if installed {
-		before = s.units(ctx)
+	before := s.units(ctx)
+	var left []string // what a removed package left behind: whether that is switched on counts for nothing
+	for _, u := range sshUnits {
+		if s.leftOver(ctx, u) {
+			left, before[u] = append(left, u), ""
+		}
 	}
-	if unit := firstOn(before); installed && unit != "" {
+	// a server under a name nobody knows, or something else: two do not fit, and the try alone would hurt it (/run/sshd goes with
+	// the service that fails)
+	if !s.anyActive(ctx, left) && s.portTaken() {
+		return nothing, &Error{SSHStart, "Port 22: used by another program"}
+	}
+	if unit := firstOn(before); unit != "" {
+		if !installed { // a server of somebody's own that is stopped right now
+			return nothing, &Error{SSHUnclear, unit}
+		}
 		// it starts with the computer anyway, with the settings it has (one that never ran has no keys of its own yet, and sshd
 		// says nothing about its settings then)
 		_, _ = s.Run(ctx, "ssh-keygen", "-A")
@@ -91,7 +139,7 @@ func (s *System) bringUpSSH(ctx context.Context, install func() error) (undo fun
 		}
 		return undo, nil
 	}
-	if installed && strings.HasPrefix(before[s.mainUnit()], "masked") {
+	if strings.HasPrefix(before[s.mainUnit()], "masked") {
 		return nothing, &Error{SSHLocked, s.mainUnit()}
 	}
 
@@ -118,7 +166,9 @@ func (s *System) bringUpSSH(ctx context.Context, install func() error) (undo fun
 		if err := s.leftovers(); err != nil {
 			return forget, err // (nothing was started or stopped: a server of somebody's own goes on)
 		}
-		s.stop(ctx) // a socket the removed package left active would let the new server answer at once
+	}
+	for _, u := range left { // a socket that was left over would let the new server answer at once
+		_, _ = s.Run(ctx, "systemctl", "stop", u)
 	}
 	if err := install(); err != nil {
 		return undo, err
@@ -127,7 +177,13 @@ func (s *System) bringUpSSH(ctx context.Context, install func() error) (undo fun
 	now := s.units(ctx)
 	unit := s.mainUnit()
 	if on(now["ssh.socket"]) {
-		unit = "ssh.socket"
+		accept, _ := s.Run(ctx, "systemctl", "show", "-p", "Accept", "--value", "ssh.socket")
+		if slices.Contains(left, "ssh.socket") && strings.TrimSpace(accept) == "yes" {
+			// Debian, Ubuntu 22.04 (one sshd for each connection): the package itself never switches it on, a removed one left it so
+			_, _ = s.Run(ctx, "systemctl", "disable", "--now", "ssh.socket")
+		} else {
+			unit = "ssh.socket"
+		}
 	}
 	if strings.HasPrefix(now[unit], "masked") {
 		return undo, &Error{SSHLocked, unit}

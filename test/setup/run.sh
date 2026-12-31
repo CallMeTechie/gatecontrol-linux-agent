@@ -52,7 +52,7 @@ BOOTMOCK_NO_WG=${GC_TEST_NO_WG:-} "$work/bootmock" ":$port" "$port" "$work/cert.
 mock=$!
 until_ok 20 'the stand-in runs' grep ready "$work/mock.log"
 mkdir "$work/build"
-cp "$root"/test/setup/{Dockerfile,prepare.sh,page.sh} "$work/build/"
+cp "$root"/test/setup/{Dockerfile,prepare.sh,page.sh,own-sshd.sh} "$work/build/"
 : >"$work/build/extra-ca.crt"; [ -z "${GC_TEST_EXTRA_CA:-}" ] || cp "$GC_TEST_EXTRA_CA" "$work/build/extra-ca.crt"
 cp "$work/cert.pem" "$work/build/ca.crt"
 case $package in *.deb) cp "$package" "$work/build/package.deb" ;; *.rpm) cp "$package" "$work/build/package.rpm" ;; *) cp "$package" "$work/build/package.pkg.tar.zst" ;; esac
@@ -242,6 +242,22 @@ if sh_box 'command -v apt-get' >/dev/null; then
   in_box gatecontrol-agent unenroll >/dev/null
   sh_box 'systemctl disable --now ssh.socket ssh.service; apt-get purge -y -qq openssh-server; rm -rf /etc/ssh' >/dev/null 2>&1 || true
 fi
+
+say 'an SSH server of its own from elsewhere: it goes on, nothing comes next to it'
+for kind in file link usrlocal usrlib socket stopped othername; do
+  in_box sh /own-sshd.sh $kind >"$work/out" 2>&1 || fail "cannot make $kind"
+  in_box sh /own-sshd.sh state >"$work/before"
+  if [ $kind = stopped ]; then ! grep SSH-2.0 "$work/before" >/dev/null; else grep SSH-2.0 "$work/before" >/dev/null; fi || { cat "$work/before"; fail "$kind: not the state it should be"; }
+  open_page; page kim open "$key"
+  connect gcwartung 9999-9999-9999-9999
+  until_ok 240 "$kind: refused" phase failed
+  case $kind in stopped) has ssh_unclear ;; othername) has 'Port 22' ;; *) has invalid_or_expired ;; esac
+  in_box systemctl stop gatecontrol-agent-setup.service
+  in_box sh /own-sshd.sh state >"$work/after"
+  diff "$work/before" "$work/after" || fail "$kind: not as before"
+  ! sh_box 'PATH=/usr/sbin:/usr/bin command -v sshd' >/dev/null || fail "$kind: a second server was installed"
+done
+in_box sh /own-sshd.sh off
 
 say 'whoever relies on SSH is never locked out: every state before is the state afterwards'
 sh_box 'command -v sshd >/dev/null || PATH=/usr/sbin:$PATH command -v sshd >/dev/null || { apt-get update -q; apt-get install -y -q --no-install-recommends openssh-server || dnf install -y -q openssh-server || pacman -S --noconfirm openssh; }' >/dev/null 2>&1 || fail 'no sshd to test with'

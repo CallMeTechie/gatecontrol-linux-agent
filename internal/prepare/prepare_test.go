@@ -23,7 +23,8 @@ type fake struct {
 	sshdT    string            // instead of what the files say
 	fails    map[string]string // start of a command → output
 	calls    []string
-	cutAfter int // the power fails after so many commands (0: never)
+	linked   bool // a removed package left its socket switched on
+	cutAfter int  // the power fails after so many commands (0: never)
 }
 
 type powerFailure struct{}
@@ -37,9 +38,20 @@ func (f *fake) real(u string) string {
 	return u
 }
 
+// byPackage: locked by the package itself when it was removed
+func (f *fake) byPackage(u string) bool {
+	_, err := os.Lstat(f.path("/var/lib/systemd/deb-systemd-helper-masked/" + u))
+	return err == nil && f.units[u] == "masked"
+}
+
 // bring the package openssh-server: it switches its service on, on Debian it starts it too
 func (f *fake) bring() {
 	f.programs["sshd"] = true
+	for u := range f.units {
+		if f.byPackage(u) {
+			delete(f.units, u)
+		}
+	}
 	name := map[bool]string{true: "ssh", false: "sshd"}[f.deb()]
 	if f.units[name+".service"] != "masked" {
 		f.units[name+".service"] = "enabled"
@@ -50,7 +62,7 @@ func (f *fake) bring() {
 		}
 	}
 	if f.units[name+".socket"] == "" {
-		f.units[name+".socket"] = "disabled"
+		f.units[name+".socket"] = map[bool]string{true: "enabled", false: "disabled"}[f.linked]
 	}
 	if _, err := os.Stat(f.path("/etc/ssh/sshd_config")); err != nil {
 		f.file("/etc/ssh/sshd_config", "Include /etc/ssh/sshd_config.d/*.conf\nKbdInteractiveAuthentication no\nUsePAM yes\n")
@@ -94,7 +106,15 @@ func (f *fake) systemctl(args []string) (string, error) {
 			return st + "\n", errors.New("exit 1")
 		}
 		return "enabled\n", nil
+	case "daemon-reload":
+		return "", nil
 	case "show":
+		if args[2] == "LoadState" {
+			if f.units[u] == "" {
+				return "not-found\n", nil
+			}
+			return map[bool]string{true: "masked\n", false: "loaded\n"}[f.units[u] == "masked"], nil
+		}
 		return f.show[args[4]+" "+args[2]] + "\n", nil
 	case "stop":
 		f.active[u] = false
@@ -246,8 +266,67 @@ func TestPrepareNewSSH(t *testing.T) {
 	}
 }
 
+// A removed package left its socket switched on. On Debian and Ubuntu 22.04 it starts one sshd for each connection: the service is
+// taken, as without the left-over; on Ubuntu 24.04 the socket is the way of the package.
+func TestPrepareLeftOverSocket(t *testing.T) {
+	for how, want := range map[string]string{"yes": "ssh.service", "yes, locked by the package": "ssh.service", "no": "ssh.socket"} {
+		accept, _, locked := strings.Cut(how, ",")
+		f := newFake(t).without()
+		if locked { // Ubuntu 22.04
+			for _, u := range []string{"ssh.service", "ssh.socket"} {
+				f.units[u] = "masked"
+				f.file("/var/lib/systemd/deb-systemd-helper-masked/"+u, "")
+			}
+		}
+		f.active["ssh.socket"], f.show["ssh.socket Accept"], f.linked = true, accept, true
+		_, undo, err := f.Prepare(context.Background(), true)
+		if err != nil || !f.active[want] || f.units[want] != "enabled" || (accept == "yes" && (f.active["ssh.socket"] || f.units["ssh.socket"] == "enabled")) {
+			t.Fatalf("%s: %v %v %v", how, err, f.units, f.active)
+		}
+		undo()
+		if anyActive(f.active) || anyOn(f.units) {
+			t.Fatalf("%s: not taken back: %v %v", how, f.units, f.active)
+		}
+	}
+}
+
+// Something nobody knows has port 22: nothing is installed, started or stopped.
+func TestPreparePortTaken(t *testing.T) {
+	for _, c := range []struct {
+		line string
+		want string
+	}{
+		{"   0: 00000000:0016 00000000:0000 0A 00000000:00000000 00:00000000", SSHStart},
+		{"   0: 0100007F:0035 00000000:0000 0A 00000000:00000000 00:00000000", ""},
+		{"   3: 0201A8C0:0016 0301A8C0:C350 01 00000000:00000000 00:00000000", ""}, // an open connection
+	} {
+		f := newFake(t).without()
+		f.file("/proc/net/tcp", "  sl  local_address rem_address   st\n"+c.line+"\n")
+		_, undo, err := f.Prepare(context.Background(), true)
+		if codeOf(err) != c.want {
+			t.Fatalf("%s: %v", c.line, err)
+		}
+		undo()
+		if c.want != "" && (f.programs["sshd"] || slices.ContainsFunc(f.calls, func(c string) bool { return strings.Contains(c, " st") || strings.Contains(c, "install") })) {
+			t.Fatalf("%v", f.calls)
+		}
+	}
+	f := newFake(t).without() // the rest of a removed package has it
+	f.active["ssh.socket"] = true
+	f.file("/proc/net/tcp6", "   0: 00000000000000000000000000000000:0016 00000000000000000000000000000000:0000 0A 0\n")
+	if _, _, err := f.Prepare(context.Background(), true); err != nil {
+		t.Fatal(err)
+	}
+}
+
 func TestPrepareRunningSSH(t *testing.T) {
-	f := newFake(t)
+	// one from elsewhere: no second one next to it
+	f := newFake(t).without()
+	f.active["ssh.service"], f.units["ssh.service"] = true, "enabled"
+	if r, _, err := f.Prepare(context.Background(), true); err != nil || r.FreshSSH || f.programs["sshd"] || !f.programs["nft"] {
+		t.Fatalf("%+v %v %v", r, err, f.calls)
+	}
+	f = newFake(t)
 	f.active["ssh.service"], f.units["ssh.service"] = true, "enabled"
 	f.sshdT = "port 2222\npasswordauthentication yes\n"
 	r, undo, err := f.Prepare(context.Background(), false)
@@ -295,6 +374,22 @@ var starts = map[string]func(f *fake, svc, sock string){
 		f.active[sock], f.active[svc] = true, true // (and a server that still runs without its file)
 		f.file("/etc/ssh/sshd_config", passwords)
 	},
+	"removed and locked by the package, its socket still active": func(f *fake, svc, sock string) {
+		f.without()
+		f.active[sock] = true
+		for _, u := range []string{svc, sock} {
+			f.units[u] = "masked"
+			f.file("/var/lib/systemd/deb-systemd-helper-masked/"+u, "")
+		}
+	},
+	"a server of its own from elsewhere, runs": func(f *fake, svc, sock string) {
+		f.without()
+		f.units[svc], f.active[svc] = "enabled", true
+		f.active[sock] = true // (and the rest of a removed package)
+	},
+	"a server of its own from elsewhere, runs, not switched on": func(f *fake, svc, _ string) { f.without(); f.units[svc], f.active[svc] = "disabled", true },
+	"a server of its own from elsewhere, by socket":             func(f *fake, _, sock string) { f.without(); f.units[sock], f.active[sock] = "enabled", true },
+	"a server of its own from elsewhere, stopped":               func(f *fake, svc, _ string) { f.without(); f.units[svc] = "enabled" },
 	"not installed, old settings with passwords": func(f *fake, _, _ string) {
 		f.without()
 		f.file("/etc/ssh/sshd_config", passwords)
@@ -325,11 +420,22 @@ func (f *fake) files() string {
 }
 
 func (f *fake) snap() before {
-	active := map[string]bool{}
-	if f.programs["sshd"] { // (a socket without a server lets nobody in)
-		active = maps.Clone(f.active)
+	units := maps.Clone(f.units)
+	for u := range units {
+		if f.byPackage(u) {
+			units[u] = ""
+		}
 	}
-	return before{maps.Clone(f.units), active, f.programs["sshd"], f.files()}
+	return before{units, f.running(), f.programs["sshd"], f.files()}
+}
+
+// running: what lets somebody in. (A unit that is not there any more is only the rest of a removed package.)
+func (f *fake) running() map[string]bool {
+	m := map[string]bool{}
+	for u, a := range f.active {
+		m[u] = a && f.units[u] != "" && !f.byPackage(u)
+	}
+	return m
 }
 
 func anyActive(m map[string]bool) bool { return slices.Contains(slices.Collect(maps.Values(m)), true) }
@@ -346,7 +452,7 @@ func (f *fake) kept(what string, b before, off bool) {
 		}
 	}
 	for u, st := range f.units {
-		if st == "masked" && b.units[u] != "masked" {
+		if st == "masked" && b.units[u] != "masked" && !f.byPackage(u) {
 			f.t.Errorf("%s: %s is locked", what, u)
 		}
 	}
@@ -358,13 +464,13 @@ func (f *fake) kept(what string, b before, off bool) {
 	if (anyActive(b.active) || anyOn(b.units)) && b.files != f.files() {
 		f.t.Errorf("%s: SSH in use has other settings", what)
 	}
-	if f.programs["sshd"] && (anyActive(f.active) || anyOn(f.units)) && !anyActive(b.active) && !anyOn(b.units) && strings.Contains(f.settings(), "yes") {
+	if (anyActive(f.running()) || anyOn(f.units)) && !anyActive(b.active) && !anyOn(b.units) && strings.Contains(f.settings(), "yes") {
 		f.t.Errorf("%s: SSH is on and takes passwords", what)
 	}
 	if !off {
 		return
 	}
-	if (f.programs["sshd"] && anyActive(f.active)) != anyActive(b.active) || anyOn(f.units) != anyOn(b.units) {
+	if anyActive(f.running()) != anyActive(b.active) || anyOn(f.units) != anyOn(b.units) {
 		f.t.Errorf("%s: SSH is not as before: %v %v", what, f.units, f.active)
 	}
 	if b.installed && b.files != f.files() {

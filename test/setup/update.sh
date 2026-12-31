@@ -3,6 +3,7 @@
 #
 #   sudo test/setup/update.sh <base image> <new package> <package of 1.2.0>
 #
+# The new package needs a higher version than 1.2.0 (dnf does nothing for the same one).
 # In a container with systemd as PID 1, like run.sh. Needs root and docker. GC_TEST_EXTRA_CA, GC_TEST_DOCKER_BUILD: see there.
 # shellcheck disable=SC2016,SC2086 # texts for the shell in the container; lists of arguments
 set -euo pipefail
@@ -38,7 +39,7 @@ booted() { case $(in_box systemctl is-system-running 2>/dev/null) in running | d
 has_sshd() { sh_box 'PATH=/usr/sbin:/usr/bin command -v sshd' >/dev/null 2>&1; }
 
 mkdir "$work/build"
-cp "$root"/test/setup/{Dockerfile,prepare.sh,page.sh} "$work/build/"
+cp "$root"/test/setup/{Dockerfile,prepare.sh,page.sh,own-sshd.sh} "$work/build/"
 openssl req -x509 -newkey rsa:2048 -nodes -days 2 -subj '/CN=gate.example.test' -keyout "$work/key.pem" -out "$work/build/ca.crt" 2>/dev/null
 : >"$work/build/extra-ca.crt"; [ -z "${GC_TEST_EXTRA_CA:-}" ] || cp "$GC_TEST_EXTRA_CA" "$work/build/extra-ca.crt"
 case $package in *.deb) kind=deb ;; *) kind=rpm ;; esac
@@ -49,11 +50,13 @@ until_ok 90 'the computer runs' booted
 docker cp -q "$old" "$box:/old.$kind"
 
 if [ $kind = deb ]; then
+  version_of() { sh_box 'dpkg-query -W -f "\${Version}" gatecontrol-agent' | sed 's/-.*//'; }
   install() { sh_box "apt-get update -q; apt-get install -y -q $1"; }
   came_along() { [ -n "$(sh_box 'apt-mark showauto openssh-server')" ]; }
   # (the default of Debian keeps what is only suggested; the images of docker and many people do not)
   autoremove() { sh_box 'apt-get autoremove -y -q -o APT::AutoRemove::SuggestsImportant=false -o APT::AutoRemove::RecommendsImportant=true'; }
 else
+  version_of() { sh_box 'rpm -q --qf "%{version}" gatecontrol-agent'; }
   install() { sh_box "dnf install -y -q $1"; }
   came_along() { sh_box 'dnf -q repoquery --installed --qf "%{reason}\n" openssh-server' | grep -i dependency >/dev/null; }
   autoremove() { sh_box 'dnf autoremove -y'; }
@@ -68,7 +71,9 @@ state() { sh_box 'for u in ssh.socket ssh.service sshd.service; do echo "$u $(sy
 state >"$work/before"
 
 say 'the new version notes it as wanted, although the installation itself holds the lock at first'
+[ "$(version_of)" = 1.2.0 ] || fail 'not 1.2.0'
 install "/package.$kind" >"$work/out" 2>&1 || fail 'the update does not install'
+[ "$(version_of)" != 1.2.0 ] || fail 'nothing was updated: this test proves nothing'
 until_ok 240 'it is noted' in_box test -e "$kept"
 ! came_along || fail 'autoremove would take it'
 until_ok 20 'the helper has ended' sh_box "[ \"\$(systemctl show -p ActiveState --value $unit)\" = inactive ]"

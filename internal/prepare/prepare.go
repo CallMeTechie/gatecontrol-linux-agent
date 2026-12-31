@@ -164,12 +164,13 @@ type Result struct {
 // installation is not cut off in the middle when ctx ends.
 func (s *System) Prepare(ctx context.Context, tmux bool) (r Result, undo func(), err error) {
 	ctx = context.WithoutCancel(ctx)
+	runs := s.sshRuns(ctx)
 	install := func() error {
 		var err error
-		r.OldLists, err = s.installMissing(ctx, tmux)
+		r.OldLists, err = s.installMissing(ctx, !runs, tmux) // (next to a running server of somebody's own no second one)
 		return err
 	}
-	if !s.sshRuns(ctx) {
+	if !runs {
 		undo, err = s.bringUpSSH(ctx, install)
 		r.FreshSSH = err == nil
 		return r, undo, err
@@ -183,8 +184,8 @@ func (s *System) Prepare(ctx context.Context, tmux bool) (r Result, undo func(),
 	return r, nothing, nil
 }
 
-func (s *System) installMissing(ctx context.Context, tmux bool) (oldLists bool, err error) {
-	pkgs := s.missing(true, tmux)
+func (s *System) installMissing(ctx context.Context, ssh, tmux bool) (oldLists bool, err error) {
+	pkgs := s.missing(ssh, tmux)
 	if len(pkgs) == 0 {
 		return false, nil
 	}
