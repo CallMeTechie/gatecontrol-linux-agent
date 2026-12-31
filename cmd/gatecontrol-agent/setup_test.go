@@ -86,7 +86,7 @@ func TestCallingUID(t *testing.T) {
 
 // The page never listens beyond this computer, has no rights and does not outlive its run.
 func TestUnits(t *testing.T) {
-	web := webUnit("/usr/bin/gatecontrol-agent")
+	web := webUnit("/usr/bin/gatecontrol-agent", nil)
 	for _, p := range []string{"DynamicUser=yes", "NoNewPrivileges=yes", "CapabilityBoundingSet=", "IPAddressDeny=any", "IPAddressAllow=127.0.0.0/8", "RestrictAddressFamilies=AF_INET", "RuntimeMaxSec=1800",
 		"BindsTo=gatecontrol-agent-setup.service", "ProtectHome=yes", "ProtectSystem=strict"} {
 		if !slices.Contains(web, "--property="+p) {

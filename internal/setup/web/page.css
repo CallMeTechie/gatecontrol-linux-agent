@@ -32,6 +32,23 @@ svg{display:block;flex:none}
 .field input::placeholder{color:var(--muted);opacity:.75}
 .field .mono{font:600 17px Mono,monospace;letter-spacing:.04em}
 .found{display:inline-flex;align-items:center;gap:5px;padding:3px 8px;border-radius:6px;font-weight:600;font-size:12px;background:var(--accent-soft);color:var(--accent-text);white-space:nowrap}
+.tabs{display:flex;gap:3px;padding:3px;border-radius:12px;background:var(--line)}
+.tabs button{flex:1;border:0;background:none;color:var(--muted);min-height:36px;padding:0 8px;border-radius:9px}
+.tabs [aria-selected=true]{background:var(--card);color:var(--text);box-shadow:0 1px 3px rgba(0,0,0,.14)}
+#phone,#by-code{display:flex;flex-direction:column;gap:16px}
+.pairing{display:flex;gap:18px;align-items:center}
+.qr{flex:none;width:148px;padding:10px;border-radius:12px;background:#fff}
+.qr svg{width:100%;height:auto}
+.tell{display:flex;flex-direction:column;gap:8px;min-width:0}
+.big-code{font:700 28px/1.1 Mono,monospace;letter-spacing:.03em}
+.tell a{color:var(--accent-text);font-weight:600;font-size:13.5px}
+.tell .muted{font-size:13.5px;overflow-wrap:anywhere}
+.tell .muted b{color:var(--text)}
+.near{display:none}
+.turning svg{animation:turn 1.4s linear infinite}
+.pin{display:grid;grid-template-columns:repeat(6,minmax(0,1fr));gap:8px}
+.pin input{width:100%;height:58px;border:1px solid var(--edge);border-radius:11px;background:var(--field);color:var(--text);font:700 25px Hanken,sans-serif;text-align:center;outline:0;padding:0}
+.pin input:focus{border-color:var(--accent);box-shadow:0 0 0 2px var(--accent-soft)}
 .choices{display:flex;flex-direction:column;gap:7px}
 .choice{display:flex;gap:11px;padding:9px 12px;border:1px solid var(--edge);border-radius:12px;cursor:pointer}
 .choice:has(:checked){border-color:var(--accent);background:var(--accent-soft)}
@@ -68,7 +85,7 @@ button:disabled{opacity:.6;cursor:default}
 .item.bad i{background:var(--bad);border-color:var(--bad);color:var(--on-bad)}
 .item.run svg{animation:turn 1.4s linear infinite}
 @keyframes turn{to{transform:rotate(360deg)}}
-@media (prefers-reduced-motion:reduce){.item.run svg{animation:none}.switch input:after{transition:none}}
+@media (prefers-reduced-motion:reduce){.turning svg{animation:none}.item.run svg{animation:none}.switch input:after{transition:none}}
 .end{display:flex;gap:13px;align-items:center}
 .big{width:52px;height:52px;border-radius:50%;background:var(--accent-soft);color:var(--accent)}
 dl{display:grid;grid-template-columns:auto minmax(0,1fr);gap:9px 16px}
@@ -85,4 +102,9 @@ header{padding:13px 14px}
 button,.button{min-height:44px;font-size:14.5px}
 .buttons button{flex:1 1 auto}
 .field input{font-size:16px}
+.pairing{flex-direction:column;text-align:center}
+.tell{align-items:center;width:100%}
+.qr,.far{display:none} /* a phone does not scan itself */
+.near{display:revert}
+.tell a{display:flex;align-items:center;justify-content:center;width:100%;min-height:44px;border-radius:10px;background:var(--main);color:var(--on-main);font-size:14.5px;text-decoration:none}
 }

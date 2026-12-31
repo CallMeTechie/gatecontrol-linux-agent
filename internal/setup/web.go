@@ -17,6 +17,7 @@ import (
 	"net/netip"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 )
 
@@ -42,10 +43,21 @@ const policy = "default-src 'none'; script-src 'self'; style-src 'self'; font-sr
 // the session. (No cookie: those of 127.0.0.1 go to every port, so to every other program with a page on this computer.)
 const ownHeader = "X-GateControl-Setup"
 
+// Listen in the network instead of on this computer only.
+type Listen struct {
+	Addr  netip.AddrPort // one private address
+	Net   netip.Prefix   // who may come: its network
+	Until string         // 15:02, for the page
+	Lang  string
+	// Loopback: tests listen on an address of 127.0.0.0/8 instead (setup-web cannot say so)
+	Loopback bool
+}
+
 type web struct {
 	log    *slog.Logger
 	wire   *wire
-	host   string // 127.0.0.1:<port>
+	lan    *Listen // nil: only on this computer
+	host   string  // 127.0.0.1:<port>, or the address in the network
 	uidOf  func(client, server netip.AddrPort) (int, bool)
 	finish func()
 
@@ -57,14 +69,22 @@ type web struct {
 }
 
 // ServeWeb is the web part. It ends with its input (the helper is gone), ctx, or the end of the story.
-func ServeWeb(ctx context.Context, in io.Reader, out io.Writer, log *slog.Logger) error {
-	l, err := (&net.ListenConfig{}).Listen(ctx, "tcp4", "127.0.0.1:0")
+func ServeWeb(ctx context.Context, in io.Reader, out io.Writer, log *slog.Logger, lan *Listen) error {
+	addr := "127.0.0.1:0"
+	if lan != nil {
+		a := lan.Addr.Addr()
+		if home := in4(a, private4) || (lan.Loopback && a.IsLoopback()); !home || !lan.Net.Contains(a) || lan.Addr.Port() == 0 {
+			return errors.New("not an address of a home network")
+		}
+		addr = lan.Addr.String()
+	}
+	l, err := (&net.ListenConfig{}).Listen(ctx, "tcp4", addr)
 	if err != nil {
 		return err
 	}
 	ctx, cancel := context.WithCancel(ctx)
 	defer cancel()
-	w := &web{log: log, wire: newWire(in, out), host: l.Addr().String(), finish: cancel, waiting: map[int64]chan message{},
+	w := &web{log: log, lan: lan, wire: newWire(in, out), host: l.Addr().String(), finish: cancel, waiting: map[int64]chan message{},
 		uidOf: func(c, s netip.AddrPort) (int, bool) { return peerUID(c, s, "") }}
 	srv := &http.Server{Handler: w, ReadHeaderTimeout: 5 * time.Second, ReadTimeout: 10 * time.Second, WriteTimeout: 60 * time.Second, IdleTimeout: 30 * time.Second,
 		MaxHeaderBytes: 16 << 10, ErrorLog: slog.NewLogLogger(log.Handler(), slog.LevelDebug)}
@@ -136,7 +156,22 @@ func (w *web) ask(ctx context.Context, op string, args json.RawMessage) (json.Ra
 // ownListener lets only the account in that opened the page (another account of this computer can reach 127.0.0.1 too).
 type ownListener struct {
 	net.Listener
-	w *web
+	w    *web
+	open atomic.Int32
+}
+
+// so many connections at the same time in the network
+const maxConns = 48
+
+type counted struct {
+	net.Conn
+	once sync.Once
+	open *atomic.Int32
+}
+
+func (c *counted) Close() error {
+	c.once.Do(func() { c.open.Add(-1) })
+	return c.Conn.Close()
 }
 
 func (l *ownListener) Accept() (net.Conn, error) {
@@ -145,14 +180,19 @@ func (l *ownListener) Accept() (net.Conn, error) {
 		if err != nil {
 			return nil, err
 		}
-		if l.w.own(c) {
-			return c, nil
+		n := &counted{Conn: c, open: &l.open}
+		if l.open.Add(1) <= maxConns && l.w.own(c) {
+			return n, nil
 		}
-		_ = c.Close()
+		_ = n.Close()
 	}
 }
 
 func (w *web) own(c net.Conn) bool {
+	if w.lan != nil { // only neighbours
+		a, err := netip.ParseAddrPort(c.RemoteAddr().String())
+		return err == nil && w.lan.Net.Contains(a.Addr().Unmap())
+	}
 	w.mu.Lock()
 	o := w.open
 	w.mu.Unlock()
@@ -224,11 +264,19 @@ func (w *web) static(rw http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if r.URL.Path == "/" {
+		lang, more := "en", ""
 		w.mu.Lock()
-		if w.open != nil && w.open.Lang == "de" {
-			b = []byte(strings.Replace(string(b), `lang="en"`, `lang="de"`, 1))
+		if w.open != nil {
+			lang = w.open.Lang
 		}
 		w.mu.Unlock()
+		if w.lan != nil {
+			lang, more = w.lan.Lang, ` data-lan="`+w.lan.Until+`"`
+		}
+		if lang != "de" {
+			lang = "en"
+		}
+		b = []byte(strings.Replace(string(b), `lang="en"`, `lang="`+lang+`"`+more, 1))
 	}
 	rw.Header().Set("Content-Type", f[1])
 	_, _ = rw.Write(b)
@@ -255,15 +303,19 @@ func (w *web) api(rw http.ResponseWriter, r *http.Request) {
 		body = b
 	}
 	route := r.Method + " " + r.URL.Path
-	if route == "POST /api/open" {
+	switch {
+	case route == "POST /api/open" && w.lan == nil:
 		w.login(rw, body)
+		return
+	case route == "POST /api/pin" && w.lan != nil:
+		w.pin(rw, r, body)
 		return
 	}
 	if !w.inside(r) {
 		answer(rw, http.StatusUnauthorized, "closed", nil)
 		return
 	}
-	op := map[string]string{"GET /api/info": OpInfo, "GET /api/state": OpState, "POST /api/probe": OpProbe, "POST /api/connect": OpConnect, "POST /api/again": OpAgain}[route]
+	op := map[string]string{"GET /api/info": OpInfo, "GET /api/state": OpState, "POST /api/probe": OpProbe, "POST /api/name": OpName, "POST /api/pair": OpPair, "POST /api/connect": OpConnect, "POST /api/again": OpAgain}[route]
 	if op == "" {
 		answer(rw, http.StatusNotFound, "not_found", nil)
 		return
@@ -307,6 +359,29 @@ func (w *web) login(rw http.ResponseWriter, body []byte) {
 		return
 	}
 	data, _ := json.Marshal(map[string]string{"session": id})
+	answer(rw, http.StatusOK, "", data)
+}
+
+// pin trades the number in the console for a session. The helper knows it and counts, not this part.
+func (w *web) pin(rw http.ResponseWriter, r *http.Request, body []byte) {
+	ctx, cancel := context.WithTimeout(r.Context(), 10*time.Second)
+	defer cancel()
+	data, err := w.ask(ctx, OpPIN, body)
+	var a struct {
+		pinAnswer
+		Session string `json:"session,omitempty"`
+	}
+	if err != nil || json.Unmarshal(data, &a) != nil {
+		answer(rw, http.StatusBadRequest, "invalid", nil)
+		return
+	}
+	if a.OK {
+		a.Session = token()
+		w.mu.Lock()
+		w.session = a.Session
+		w.mu.Unlock()
+	}
+	data, _ = json.Marshal(a)
 	answer(rw, http.StatusOK, "", data)
 }
 

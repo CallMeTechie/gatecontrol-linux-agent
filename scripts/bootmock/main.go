@@ -4,7 +4,8 @@
 //	bootmock <listen :port> <wg port> <cert.pem> <key.pem>
 //
 // GET /vpn answers what the agent reported about its tunnel last: "connected", or the problem. The code 9999-9999-9999-9999 is
-// refused, 8888-8888-8888-8888 takes four seconds, every other one works. BOOTMOCK_NO_WG=1: no hub, where the kernel has no WireGuard.
+// refused, 8888-8888-8888-8888 takes four seconds, every other one works. A code to confirm is confirmed when it was asked for the third
+// time, declined for a computer named "nein"; BOOTMOCK_OLD=1: a GateControl that does not know that. BOOTMOCK_NO_WG=1: no hub, where the kernel has no WireGuard.
 package main
 
 import (
@@ -145,6 +146,40 @@ func main() {
 		}
 		answer(w, map[string]any{"ok": true, "token": "gc_example", "peerId": 1, "peerName": "appserver", "config": conf, "hash": "1", "scopes": []string{"client"},
 			"vpn": map[string]string{"subnet": "10.98.0.0/24", "gateway": "10.98.0.1"}})
+	})
+	type pairOrder struct {
+		Name    string `json:"name"`
+		Account string `json:"account"`
+		Tmux    bool   `json:"tmux"`
+		Desktop bool   `json:"desktop"`
+	}
+	var asks int
+	var asked pairOrder
+	mux.HandleFunc("POST /api/v1/client/linux-pair/start", func(w http.ResponseWriter, r *http.Request) {
+		if os.Getenv("BOOTMOCK_OLD") != "" {
+			w.WriteHeader(http.StatusUnauthorized)
+			answer(w, map[string]any{"ok": false, "error": "Unauthorized"})
+			return
+		}
+		mu.Lock()
+		defer mu.Unlock()
+		asks, asked = 0, pairOrder{}
+		_ = json.NewDecoder(r.Body).Decode(&asked)
+		w.WriteHeader(http.StatusCreated)
+		answer(w, map[string]any{"ok": true, "pairingId": "id", "pollSecret": "geheim", "code": "K7QM-4RXD", "interval": 2, "link": "https://gate.example.test/login?returnTo=%2Frechner-verbinden"})
+	})
+	mux.HandleFunc("POST /api/v1/client/linux-pair/poll", func(w http.ResponseWriter, _ *http.Request) {
+		mu.Lock()
+		defer mu.Unlock()
+		asks++
+		switch {
+		case asked.Name == "nein":
+			answer(w, map[string]any{"ok": true, "status": "declined"})
+		case asks < 3:
+			answer(w, map[string]any{"ok": true, "status": "pending", "interval": 2})
+		default:
+			answer(w, map[string]any{"ok": true, "status": "approved", "code": "1111-1111-1111-1111", "order": asked})
+		}
 	})
 	const host = "/api/v1/client/plugins/gatecontrol-remote/api/host"
 	mux.HandleFunc("POST "+host+"/register", func(w http.ResponseWriter, r *http.Request) {

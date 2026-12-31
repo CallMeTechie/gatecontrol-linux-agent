@@ -2,11 +2,16 @@
 //
 // Two processes, both only for this one run, neither starts with the computer:
 //
-//	Helper  root. Knows four things it can do: look at the computer, ask an address whether it is GateControl, connect
-//	        (name, one of the offered accounts, tmux, desktop, address, code) and report how far it is. It checks everything
-//	        itself and believes nothing the page says.
+//	Helper  root. Knows a few things it can do: look at the computer, ask an address whether it is GateControl, show a code that
+//	        is confirmed there, connect (name, one of the offered accounts, tmux, desktop, address, code) and report how far
+//	        it is. It checks everything itself and believes nothing the page says.
 //	Web     an account without any rights that exists only while it runs (DynamicUser). Serves the page on 127.0.0.1 with a
-//	        port of the kernel's choice and passes the four questions on, over its standard input and output.
+//	        port of the kernel's choice and passes the questions on, over its standard input and output.
+//
+// Only when a person at the computer asks for it (setup --lan, key 2 in the console) the page listens on one private address
+// instead. There somebody may read along and change what is sent, for it is http. So nothing on it is worth stealing: no setup
+// code goes over it, the address of GateControl is fixed, and nothing happens before the code of this computer was confirmed in
+// GateControl, where name, account and desktop are shown. The code stands in the console too.
 //
 // The page opens with a key that works once, only for the account that started it, and closes when the computer is connected,
 // at the latest after half an hour. The code never appears in a log, a file or a list of processes.
@@ -30,7 +35,10 @@ const maxLine = 64 << 10
 const (
 	OpInfo    = "info"
 	OpProbe   = "probe"
+	OpName    = "name"
+	OpPair    = "pair"
 	OpConnect = "connect"
+	OpPIN     = "pin"
 	OpState   = "state"
 	OpAgain   = "again"
 	OpSeen    = "seen" // the browser has the end of the story
@@ -112,6 +120,9 @@ type Info struct {
 	Until    time.Time `json:"until"`
 	// AnyAccount: nobody knows who called, so the page cannot be kept to one account of this computer
 	AnyAccount bool `json:"anyAccount"`
+	// Server is fixed, LAN: the page is open in the network, a setup code cannot be typed in there
+	Server string `json:"server,omitempty"`
+	LAN    bool   `json:"lan,omitempty"`
 }
 
 // Probe asks an address whether it is GateControl.
@@ -124,7 +135,7 @@ type Problem struct {
 	Code  string `json:"code"`
 	Title string `json:"title"`
 	Text  string `json:"text"`
-	Step  string `json:"step,omitempty"` // name | server | code | again | ""
+	Step  string `json:"step,omitempty"` // name | server | code | pair | again | ""
 }
 
 // Order is what the person chose.
@@ -140,6 +151,7 @@ type Order struct {
 // Phases of State.
 const (
 	PhaseIdle    = "idle"
+	PhaseWaiting = "waiting" // for the confirmation in GateControl
 	PhaseWorking = "working"
 	PhaseFailed  = "failed"
 	PhaseDone    = "done"
@@ -161,6 +173,22 @@ type State struct {
 	SignedIn bool     `json:"signedIn"` // the code is used, the computer stays signed in
 	Details  string   `json:"details,omitempty"`
 	Result   *Result  `json:"result,omitempty"`
+	// Pairing to confirm (PhaseWaiting; nil until GateControl has answered)
+	Pairing *Pairing `json:"pairing,omitempty"`
+	Paired  bool     `json:"paired,omitempty"` // by confirmation, not with a code typed in
+	// NoPairing: this GateControl knows only the setup code
+	NoPairing bool `json:"noPairing,omitempty"`
+}
+
+// Pairing shows what is to be confirmed in GateControl.
+type Pairing struct {
+	Code    string   `json:"code"`
+	Link    string   `json:"link"`
+	QR      []string `json:"qr,omitempty"`
+	Server  string   `json:"server"`
+	Name    string   `json:"name"`
+	Account string   `json:"account"`
+	Desktop bool     `json:"desktop"`
 }
 
 // Result of a computer that is connected.

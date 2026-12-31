@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"log/slog"
 	"net"
@@ -16,6 +17,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/CallMeTechie/gatecontrol-linux-agent/internal/api"
 	"github.com/CallMeTechie/gatecontrol-linux-agent/internal/config"
 	"github.com/CallMeTechie/gatecontrol-linux-agent/internal/prepare"
 )
@@ -37,7 +39,41 @@ type box struct {
 	// signed in by hand to another GateControl
 	elsewhere bool
 	inShare   func(ctx context.Context) error
+	// confirming: the answers one after the other, the last one stays
+	asked   []Order
+	noPair  error
+	answers []pairReply
 }
+
+type pairReply struct {
+	a   api.PairAnswer
+	err error
+}
+
+func (b *box) StartPairing(_ context.Context, o Order, _ Account) (*api.Pairing, error) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	b.asked = append(b.asked, o)
+	if b.noPair != nil {
+		return nil, b.noPair
+	}
+	return &api.Pairing{ID: "id", Secret: "geheim", Code: fmt.Sprintf("K7QM-4RX%d", len(b.asked)+1), Interval: 3, Link: "https://gate.example.com/login?returnTo=%2Frechner-verbinden"}, nil
+}
+
+func (b *box) PollPairing(context.Context, string, *api.Pairing) (*api.PairAnswer, error) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	if len(b.answers) == 0 {
+		return &api.PairAnswer{Status: "pending"}, nil
+	}
+	r := b.answers[0]
+	if len(b.answers) > 1 {
+		b.answers = b.answers[1:]
+	}
+	return &r.a, r.err
+}
+
+func (b *box) reply(r ...pairReply) { b.mu.Lock(); b.answers = r; b.mu.Unlock() }
 
 func (b *box) do(s string, key string) error {
 	b.mu.Lock()
@@ -128,6 +164,12 @@ type rig struct {
 }
 
 func start(t *testing.T, b *box) *rig {
+	r := opened(t, b, nil, nil)
+	r.link(os.Getuid())
+	return r
+}
+
+func opened(t *testing.T, b *box, lan *LAN, listen *Listen) *rig {
 	if b.errs == nil {
 		b.errs = map[string]error{}
 	}
@@ -138,10 +180,9 @@ func start(t *testing.T, b *box) *rig {
 	ctx, cancel := context.WithCancel(context.Background())
 	webIn, toWeb := io.Pipe()
 	fromWeb, webOut := io.Pipe()
-	go r.h.Serve(ctx, fromWeb, toWeb)
-	go func() { _ = ServeWeb(ctx, webIn, webOut, log); _ = webOut.Close(); close(r.closed) }()
+	go r.h.Serve(ctx, fromWeb, toWeb, lan)
+	go func() { _ = ServeWeb(ctx, webIn, webOut, log, listen); _ = webOut.Close(); close(r.closed) }()
 	t.Cleanup(func() { cancel(); _ = toWeb.Close(); <-r.closed; r.h.Wait() })
-	r.link(os.Getuid())
 	return r
 }
 
@@ -448,7 +489,7 @@ func TestCutOffAfterTheCode(t *testing.T) {
 	b := &box{inEnroll: stop}
 	h := NewHelper(b, slog.Default(), "de", -1, time.Now())
 	h.Tick = time.Millisecond
-	if err := h.connect(ctx, order(nil)); err != nil {
+	if err := h.Connect(ctx, order(nil)); err != nil {
 		t.Fatal(err)
 	}
 	h.Wait()
@@ -462,7 +503,7 @@ func TestCutOffAfterTheCode(t *testing.T) {
 	h = NewHelper(b, slog.Default(), "de", -1, time.Now())
 	h.Lingering = 20 * time.Millisecond
 	h.Tick = time.Millisecond
-	if err := h.connect(ctx, order(nil)); err != nil {
+	if err := h.Connect(ctx, order(nil)); err != nil {
 		t.Fatal(err)
 	}
 	h.Wait()
@@ -499,7 +540,7 @@ func TestCutOffAfterTheCode(t *testing.T) {
 }
 
 func TestProblemsHaveWords(t *testing.T) {
-	steps := map[string]bool{"": true, "name": true, "server": true, "code": true, "again": true}
+	steps := map[string]bool{"": true, "name": true, "server": true, "code": true, "again": true, "pair": true}
 	for c, p := range problems {
 		for i := range 4 {
 			if p[i] == "" {

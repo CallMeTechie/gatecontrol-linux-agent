@@ -33,7 +33,7 @@ function open(lang = 'de', ...more) {
     const page = await context.newPage();
     page.on('pageerror', (e) => errors.push(String(e)));
     page.on('console', (m) => { if (m.type() === 'error' && !/401|409|ERR_CONNECTION_REFUSED/.test(m.text())) errors.push(m.text()); });
-    page.on('request', (r) => { if (!r.url().startsWith('http://127.0.0.1:') && !r.url().startsWith('data:')) errors.push('request to ' + r.url()); });
+    page.on('request', (r) => { if (!/^http:\/\/127\.0\.(0|5)\.1:/.test(r.url()) && !r.url().startsWith('data:')) errors.push('request to ' + r.url()); });
     await page.goto(url);
     return page;
   };
@@ -43,13 +43,20 @@ function open(lang = 'de', ...more) {
     step(`${name}: nothing is wider than the window`, await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth));
     if (shots) { await page.evaluate(() => document.activeElement.blur()); await page.evaluate(() => document.fonts.ready); await page.screenshot({ path: path.join(shots, name + '.png'), fullPage: true }); }
   };
-  const enter = async (page, code) => {
-    await page.getByRole('button', { name: /^(Weiter|Next)$/ }).click();
+  const next = (page) => page.getByRole('button', { name: /^(Weiter|Next)$/ }).click();
+  const address = async (page) => {
+    await next(page);
     await page.fill('#server', 'gate.example.com');
-    await page.fill('#code', code);
     await page.keyboard.press('Tab');
     await page.locator('#found').waitFor({ state: 'visible' });
   };
+  const enter = async (page, code) => {
+    await address(page);
+    await page.locator('#t-code').click();
+    await page.fill('#code', code);
+    await page.keyboard.press('Tab');
+  };
+  const pairs = async (page, code) => { await page.locator('#pairing').waitFor({ state: 'visible', timeout: 6000 }).catch(() => {}); return (await page.textContent('#pair-code')) === code; };
 
   for (const [view, viewport] of Object.entries(VIEWS)) {
     for (const colorScheme of ['light', 'dark']) {
@@ -74,6 +81,64 @@ function open(lang = 'de', ...more) {
       await look2(page, '4-fertig');
       step(`${tag}: the page has closed`, await Promise.race([s.ended.then(() => true), new Promise((r) => { setTimeout(() => r(false), 6000); })]));
       await page.context().close();
+      // confirmed in GateControl
+      s = await open('de', 'wait');
+      page = await visit(o, s.url);
+      await see(page, 'Was soll');
+      await page.fill('#name', 'werk"statt');
+      await next(page);
+      step(`${tag}: a name GateControl would refuse is said in step 1`, await see(page, 'Dieser Name geht nicht') && await page.locator('#name').isVisible());
+      await look2(page, '1-name');
+      await page.fill('#name', 'debian-werkstatt');
+      await address(page);
+      step(`${tag}: the code to confirm, without a click`, await pairs(page, 'K7QM-4RXD') && await see(page, 'Wartet auf deine Bestätigung'));
+      step(`${tag}: the QR code leads to GateControl and does not carry the code`, await page.evaluate(() => document.querySelector('#qr path').getAttribute('d').length > 500 && !document.querySelector('#pair-link').href.includes('K7QM')));
+      await look2(page, '2-handy');
+      await page.reload();
+      step(`${tag}: a reload shows the same code`, await pairs(page, 'K7QM-4RXD') && await page.inputValue('#server') === 'gate.example.com');
+      await page.getByRole('button', { name: 'Zurück' }).click();
+      await page.locator('label.choice').nth(1).click();
+      await next(page);
+      step(`${tag}: another account, another code`, await page.waitForFunction(() => document.querySelector('#pair-code').textContent === 'T3NW-8HPE', null, { timeout: 5000 }).then(() => true, () => false) && /gcwartung/.test(await page.textContent('#only-if')));
+      s.stop();
+      await page.context().close();
+      s = await open('de', 'declined');
+      page = await visit(o, s.url);
+      await see(page, 'Was soll');
+      await address(page);
+      step(`${tag}: declined`, await see(page, 'In GateControl abgelehnt') && await page.getByRole('button', { name: 'Neuen Code anzeigen' }).isVisible() && !(await page.locator('#pairing').isVisible()));
+      await look2(page, '2-abgelehnt');
+      s.stop();
+      await page.context().close();
+      // in the home network
+      s = await open('de', 'lan');
+      page = await visit(o, s.url);
+      step(`${tag}: the PIN first`, await see(page, 'PIN eingeben') && await see(page, 'Offen bis 15:02 Uhr'));
+      await page.locator('#pin input').first().click();
+      await page.keyboard.type('4829');
+      await look2(page, '0-pin');
+      await page.locator('#pin input').nth(4).click();
+      await page.keyboard.type('14');
+      await page.keyboard.press('Enter');
+      step(`${tag}: a wrong PIN`, await see(page, 'Du hast noch 4 Versuche'));
+      await page.keyboard.type('482913');
+      await page.keyboard.press('Enter');
+      step(`${tag}: in`, await see(page, 'Was soll GateControl hier dürfen?'));
+      await next(page);
+      step(`${tag}: one GateControl, no setup code`, await page.locator('#server').evaluate((n) => n.readOnly) && !(await page.locator('#tabs').isVisible()) && !(await page.locator('#code').isVisible()));
+      await pairs(page, 'K7QM-4RXD');
+      await look2(page, '2-heimnetz');
+      const other = await visit(o, s.url);
+      await see(other, 'PIN eingeben');
+      await other.locator('#pin input').first().click();
+      await other.keyboard.type('482913');
+      await other.keyboard.press('Enter');
+      step(`${tag}: a second one is told that somebody is in`, await see(other, 'Diese Seite ist schon geöffnet'));
+      await look2(other, 'zu-heimnetz');
+      await other.context().close();
+      step(`${tag}: confirmed and connected`, await see(page, 'Fertig, der Rechner ist verbunden', 20000));
+      await page.context().close();
+      s.stop();
       // a refused code, then a closed port
       s = await open();
       page = await visit(o, s.url);
@@ -93,6 +158,19 @@ function open(lang = 'de', ...more) {
       await page.context().close();
     }
   }
+
+  // an older GateControl: the way it was, no word about an error
+  const old = await open('de', 'old');
+  const op = await visit({ viewport: VIEWS.pc }, old.url);
+  await see(op, 'Was soll');
+  await address(op);
+  await op.locator('#code').waitFor({ state: 'visible' });
+  step('an older GateControl: the setup code, without an error', !(await op.locator('#tabs').isVisible()) && !(await op.locator('#p-connect').isVisible()));
+  await look(op, '2-aelter-pc-hell');
+  await op.fill('#code', '1111-1111-1111-1111');
+  await op.keyboard.press('Enter');
+  step('and it connects', await see(op, 'Fertig, der Rechner ist verbunden'));
+  await op.context().close();
 
   // two browsers, a closed window, a reload
   let s = await open('en');
@@ -164,7 +242,5 @@ function open(lang = 'de', ...more) {
 
   async function enterQuiet(page) {
     await page.getByRole('button', { name: 'Weiter' }).click();
-    await page.fill('#server', 'gate.example.com');
-    await page.keyboard.press('Tab');
   }
 })();

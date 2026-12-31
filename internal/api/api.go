@@ -36,6 +36,7 @@ type Error struct {
 	Status int
 	Code   string
 	Text   string
+	Field  string // which entry was refused
 }
 
 func (e *Error) Error() string {
@@ -129,6 +130,7 @@ func (c *Client) Do(ctx context.Context, method, path string, body, out any) err
 		OK    *bool  `json:"ok"`
 		Code  string `json:"code"`
 		Error string `json:"error"`
+		Field string `json:"field"`
 	}
 	_ = json.Unmarshal(raw, &env)
 	if res.StatusCode >= 300 || (env.OK != nil && !*env.OK) {
@@ -139,15 +141,17 @@ func (c *Client) Do(ctx context.Context, method, path string, body, out any) err
 		if code == "" || strings.Contains(code, " ") {
 			code = fmt.Sprintf("http_%d", res.StatusCode)
 		}
-		return &Error{Status: res.StatusCode, Code: code, Text: env.Error}
+		return &Error{Status: res.StatusCode, Code: code, Text: env.Error, Field: env.Field}
 	}
 	if out != nil {
 		if err := json.Unmarshal(raw, out); err != nil {
-			return fmt.Errorf("api: unexpected answer from %s: %w", path, err)
+			return fmt.Errorf("%w from %s: %w", errUnexpected, path, err)
 		}
 	}
 	return nil
 }
+
+var errUnexpected = errors.New("api: unexpected answer")
 
 // EnrollRequest is the body of POST /api/v1/client/enroll.
 type EnrollRequest struct {

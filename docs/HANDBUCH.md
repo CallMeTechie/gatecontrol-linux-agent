@@ -54,8 +54,11 @@ Administrators ein. Der Browser öffnet die Einrichtungsseite. (Fehlt der Menüe
 
 1. **Dieser Rechner:** Name, Konto für das Terminal (dein eigenes oder ein neues, `gcwartung`, ohne Administratorrechte; nie root),
    „Sitzungen laufen weiter“ (tmux) und, wenn es einen Desktop-Server gibt, „Desktop freigeben“.
-2. **Bestätigen:** die Adresse, unter der du GateControl im Browser öffnest, und der Code aus **Fernzugriff › Gerät hinzufügen ›
-   „Linux-Gerät mit Agent“**.
+2. **Bestätigen:** Gib die Adresse ein, unter der du GateControl im Browser öffnest. Dann zeigt die Seite einen Code und einen QR-Code.
+   Scanne ihn mit dem Handy, melde dich in GateControl an, gib den Code ein und bestätige. Dort stehen Name, Konto und Desktop. Der
+   QR-Code öffnet nur die Seite, den Code tippst du immer selbst. Er gilt 10 Minuten. Bestätigen können Administratoren. Oder du wählst
+   „Code eingeben“ und nimmst den Einrichtungscode aus **Fernzugriff › Gerät hinzufügen › „Linux-Gerät mit Agent“**. Kennt dein
+   GateControl das Bestätigen noch nicht, zeigt die Seite nur dieses Feld.
 3. **Prüfen:** Die Seite installiert, was fehlt, löst den Code ein und wartet auf das VPN. Hakt es, steht da, woran es liegt.
    „Angaben kopieren“ nimmt die Einzelheiten mit, ohne Code und Schlüssel.
 4. **Fertig:** weiter in GateControl. Ob Berechtigte ohne Code verbinden dürfen, hast du dort beim Erzeugen des Codes gewählt.
@@ -75,7 +78,26 @@ Gut zu wissen:
 * SSH, das schon läuft oder mit dem Rechner startet, behält seine Einstellungen. Ist es eingeschaltet, aber gerade angehalten, wird es nur
   gestartet, wenn es keine Passwörter zulässt. Hat ein Administrator es gesperrt (`systemctl mask`), bleibt es gesperrt.
 
-### In der Konsole
+### Ohne Bildschirm: am Handy bestätigen
+
+```
+sudo gatecontrol-agent setup gate.example.org
+```
+
+Die Konsole zeigt den Code und einen QR-Code. Bestätige am Handy wie oben, dann richtet der Rechner den Rest ein. Ohne Angabe nimmt er
+seinen Hostnamen und das Konto, das `sudo` aufgerufen hat, sonst `gcwartung`. Optionen: `--user KONTO`, `--name NAME`, `--no-tmux`,
+`--desktop`. Taste 3 nimmt einen Einrichtungscode an. Strg+C bricht ab; solange nichts bestätigt ist, wurde nichts geändert.
+
+**Taste 2** (oder `--lan`) öffnet die Einrichtungsseite im Heimnetz, etwa für das Handy oder einen anderen PC. Die Konsole nennt Adresse
+und PIN. Dort gelten strengere Regeln, denn im Heimnetz könnte jemand mitlesen:
+
+* Nur auf deinen Wunsch, nur an der privaten Adresse des Rechners (Port 8765), nur für Geräte im selben Netz, höchstens 30 Minuten.
+* Eine PIN, ein Browser. Nach 5 falschen PINs ist die Seite zu.
+* Die Adresse von GateControl steht fest, und einen Einrichtungscode kannst du dort nicht eintippen.
+* Erst deine Bestätigung in GateControl verbindet den Rechner. Vergleiche dort Code, Name und Konto mit der **Konsole**.
+* Nie auf Rechnern mit öffentlicher Adresse und nie auf gemieteten Rechnern.
+
+### In der Konsole, mit Einrichtungscode
 
 1. Im Portal unter **Meine Geräte › Gerät hinzufügen** einen Code erzeugen (oder vom Admin geben lassen).
    Der Code gilt 10 Minuten und nur einmal.
