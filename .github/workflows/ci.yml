@@ -151,7 +151,7 @@ jobs:
     name: Set-up on ${{ matrix.base }}
     needs: build
     runs-on: ubuntu-latest
-    timeout-minutes: 30
+    timeout-minutes: 60
     strategy:
       fail-fast: false
       matrix:
@@ -180,7 +180,7 @@ jobs:
     name: Set-up in the console on ${{ matrix.base }}
     needs: build
     runs-on: ubuntu-latest
-    timeout-minutes: 20
+    timeout-minutes: 40
     strategy:
       fail-fast: false
       matrix:
@@ -201,7 +201,7 @@ jobs:
         env:
           BASE: ${{ matrix.base }}
           PACKAGE: ${{ matrix.package }}
-        run: sudo env "PATH=$PATH" test/setup/console.sh "$BASE" dist/$PACKAGE
+        run: sudo env "PATH=$PATH" GC_TEST_RENTED=1 test/setup/console.sh "$BASE" dist/$PACKAGE
 
   update:
     name: Update from 1.2.0 on ${{ matrix.base }} keeps the SSH server

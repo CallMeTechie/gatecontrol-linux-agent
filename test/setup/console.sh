@@ -4,7 +4,7 @@
 #   sudo test/setup/console.sh <base image> <package>
 #
 # Like run.sh: a container with systemd, scripts/bootmock as GateControl. Needs root, docker, go, python3, openssl. The variables of
-# run.sh apply.
+# run.sh apply. GC_TEST_RENTED=1: this machine is a rented one (the runners of GitHub), and the agent has to notice.
 # shellcheck disable=SC2015,SC2016,SC2086 # texts for the shell in the container; lists of arguments
 set -euo pipefail
 base=$1 package=$2
@@ -19,6 +19,7 @@ finish() {
   if [ "$rc" -ne 0 ]; then
     echo "--- FAILED ($base) ---"
     cat "$work/out" 2>/dev/null || true
+    docker exec "$box" sh -c 'ps -eo etimes,args | grep -E "apt|dpkg|dnf|pacman" | grep -v grep; ls -la /var/cache/apt/archives/partial /var/lib/apt/lists/partial' 2>/dev/null || true
     docker exec "$box" journalctl --no-pager -n 40 -u gatecontrol-agent-setup -u gatecontrol-agent-setup-web -u gatecontrol-agent 2>/dev/null || true
   fi
   docker rm -f "$box" >/dev/null 2>&1 || true
@@ -32,9 +33,16 @@ say() { printf '\n### %s\n' "$*"; }
 fail() { echo "FAIL: $*" >&2; exit 1; }
 in_box() { docker exec "$box" "$@"; }
 sh_box() { docker exec "$box" sh -c "$1"; }
+# (while a package manager works the time stands still: the package source of the day may be slow. It has a limit of its own)
+installing() { sh_box 'pgrep -x "apt-get|dpkg|dnf|dnf5|pacman"' >/dev/null 2>&1; }
 until_ok() {
-  local n=$1 what=$2; shift 2
-  for _ in $(seq "$n"); do if "$@" >/dev/null 2>&1; then echo "ok: $what"; return 0; fi; sleep 1; done
+  local n=$1 what=$2 slow=900; shift 2
+  while [ "$n" -gt 0 ]; do
+    if "$@" >/dev/null 2>&1; then echo "ok: $what"; return 0; fi
+    if [ "$slow" -gt 0 ] && installing; then slow=$((slow - 1)); else n=$((n - 1)); fi
+    sleep 1
+  done
+  [ "$slow" -gt 0 ] || what="$what (the installation takes more than 15 minutes)"
   fail "$what"
 }
 booted() { case $(in_box systemctl is-system-running 2>/dev/null) in running | degraded) true ;; *) false ;; esac; }
@@ -65,7 +73,8 @@ address=$(sh_box "hostname -i | cut -d' ' -f1")
 # console <seconds> <second:key,…> <arguments …>: as kim, through sudo, in a terminal
 console() {
   local secs=$1 keys=$2; shift 2
-  python3 -I "$root/test/setup/tty.py" 100 "$secs" "$keys" docker exec -it -u kim -e LANG=de_DE.UTF-8 -e TERM=xterm "$box" \
+  # (what is missing is installed in between, however long that takes)
+  TTY_FROM='installiert, was fehlt' TTY_TO='Rechner ist vorbereitet|✗' python3 -I "$root/test/setup/tty.py" 100 "$secs" "$keys" docker exec -it -u kim -e LANG=de_DE.UTF-8 -e TERM=xterm "$box" \
     sudo --preserve-env=LANG,TERM gatecontrol-agent setup "$@" | sed 's/\x1b\[[0-9;]*m//g; s/\r$//' >"$work/out"
 }
 has() { grep -qF -- "$1" "$work/out" || fail "missing: $1"; }
@@ -83,6 +92,20 @@ say 'declined in GateControl'
 console 14 '' "$gate" --name nein
 has 'In GateControl abgelehnt'; has 'Taste 1: noch einmal'
 nothing_left declined; untouched declined
+
+say 'never in the network on a rented computer'
+# What the maker wrote into the machine is the same inside the container: once as it is, then covered with a directory of our own.
+sh_box 'cd /sys/class/dmi/id 2>/dev/null && head -n 1 sys_vendor product_name chassis_asset_tag || echo "nothing is known about this machine"'
+rented() { console 6 '' "$gate" --name nein --lan; has 'gemieteter Rechner'; hasnt 'PIN '; ! sh_box 'ss -Htln' | grep ':8765 ' >/dev/null || fail 'the port is open'; }
+if [ -n "${GC_TEST_RENTED:-}" ]; then rented; echo 'ok: noticed by itself'; fi
+machine() { # <vendor> <product> <tag of the case>
+  sh_box "umount /sys/class 2>/dev/null; rm -rf /cover; mkdir -p /cover/dmi/id; chmod -R 755 /cover; cp -a /sys/class/net /cover/
+    echo '$1' >/cover/dmi/id/sys_vendor; echo '$2' >/cover/dmi/id/product_name; echo '$3' >/cover/dmi/id/chassis_asset_tag; mount --bind /cover /sys/class" || fail 'cannot cover it'
+}
+machine 'Microsoft Corporation' 'Virtual Machine' '7783-7084-3265-9085-8269-3286-77'; rented
+machine 'Hetzner' 'vServer' ''; rented
+nothing_left 'a rented computer'
+machine 'LENOVO' 'ThinkCentre' 'No Asset Information' # from here on a computer at home
 
 say 'stopped while it waits (Ctrl+C), and the terminal goes away'
 console 3 '' "$gate"

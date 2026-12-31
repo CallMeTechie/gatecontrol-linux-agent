@@ -24,6 +24,7 @@ finish() {
     echo "--- FAILED ($base) ---"
     cat "$work/out" 2>/dev/null || true
     docker exec "$box" systemctl list-jobs --no-pager 2>/dev/null || true
+    docker exec "$box" sh -c 'ps -eo etimes,args | grep -E "apt|dpkg|dnf|pacman" | grep -v grep; ls -la /var/cache/apt/archives/partial /var/lib/apt/lists/partial' 2>/dev/null || true
     docker exec "$box" journalctl --no-pager -n 60 -u gatecontrol-agent-setup -u gatecontrol-agent-setup-web -u gatecontrol-agent 2>/dev/null || true
     tail -n 20 "$work/mock.log" || true
   fi
@@ -38,9 +39,16 @@ say() { printf '\n### %s\n' "$*"; }
 fail() { echo "FAIL: $*" >&2; exit 1; }
 in_box() { docker exec "$box" "$@"; }
 sh_box() { docker exec "$box" sh -c "$1"; }
+# (while a package manager works the time stands still: the package source of the day may be slow. It has a limit of its own)
+installing() { sh_box 'pgrep -x "apt-get|dpkg|dnf|dnf5|pacman"' >/dev/null 2>&1; }
 until_ok() {
-  local n=$1 what=$2; shift 2
-  for _ in $(seq "$n"); do if "$@" >/dev/null 2>&1; then echo "ok: $what"; return 0; fi; sleep 1; done
+  local n=$1 what=$2 slow=900; shift 2
+  while [ "$n" -gt 0 ]; do
+    if "$@" >/dev/null 2>&1; then echo "ok: $what"; return 0; fi
+    if [ "$slow" -gt 0 ] && installing; then slow=$((slow - 1)); else n=$((n - 1)); fi
+    sleep 1
+  done
+  [ "$slow" -gt 0 ] || what="$what (the installation takes more than 15 minutes)"
   fail "$what"
 }
 booted() { case $(in_box systemctl is-system-running 2>/dev/null) in running | degraded) true ;; *) false ;; esac; }
