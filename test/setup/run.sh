@@ -244,7 +244,7 @@ if sh_box 'command -v apt-get' >/dev/null; then
 fi
 
 say 'an SSH server of its own from elsewhere: it goes on, nothing comes next to it'
-for kind in file link usrlocal usrlib socket stopped othername; do
+for kind in file link usrlocal usrlib socket deleted stopped othername; do
   in_box sh /own-sshd.sh $kind >"$work/out" 2>&1 || fail "cannot make $kind"
   in_box sh /own-sshd.sh state >"$work/before"
   if [ $kind = stopped ]; then ! grep SSH-2.0 "$work/before" >/dev/null; else grep SSH-2.0 "$work/before" >/dev/null; fi || { cat "$work/before"; fail "$kind: not the state it should be"; }
@@ -322,6 +322,16 @@ if sh_box 'command -v apt-get' >/dev/null; then
   ssh_state >"$work/after"; diff "$work/before" "$work/after" || fail 'removing the package changes SSH'
   ssh_as off asis
 fi
+
+say 'the service can read its settings at every moment, also while they are written'
+# (it starts right after signing in, and the share writes them then: refused once, it is gone for a while)
+sh_box 'printf "{\"server\": \"https://gate.example.test\", \"name\": \"x\"}" >/etc/gatecontrol-agent/agent.json; chown root:gatecontrol /etc/gatecontrol-agent/agent.json; chmod 640 /etc/gatecontrol-agent/agent.json; rm -f /tmp/enough'
+docker exec -u gatecontrol "$box" sh -c 'n=0; while [ ! -e /tmp/enough ]; do cat /etc/gatecontrol-agent/agent.json >/dev/null || exit 1; n=$((n + 1)); done; [ $n -gt 50 ]' >"$work/out" 2>&1 &
+reader=$!
+for _ in $(seq 150); do in_box gatecontrol-agent confirm code >/dev/null 2>&1 || true; in_box gatecontrol-agent confirm ask >/dev/null 2>&1 || true; kill -0 "$reader" 2>/dev/null || break; done
+sh_box 'touch /tmp/enough'
+wait "$reader" || fail 'refused while they were written'
+sh_box 'rm -f /etc/gatecontrol-agent/agent.json /tmp/enough'
 
 say 'stopped while the code is redeemed: signing in and the share are finished, then the page goes on there'
 # (network-online.target never comes, as with systemd-networkd-wait-online next to another network service)

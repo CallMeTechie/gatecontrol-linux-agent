@@ -39,7 +39,7 @@ one when it is needed, with keys only. For `share ssh` by hand you need `openssh
 
 **Update from 1.2.0 or older:** those versions brought `openssh-server` along. So that `apt autoremove` or `dnf autoremove` does not remove
 it, the agent notes an SSH server that is there once as wanted after the update (`gatecontrol-agent-keep-ssh.service`, mostly after one or
-two minutes; it installs and starts nothing). To look: `journalctl -u gatecontrol-agent-keep-ssh`. By hand:
+two minutes; it installs and starts nothing). Run `autoremove` only afterwards. To look: `journalctl -u gatecontrol-agent-keep-ssh`. By hand:
 `sudo apt-mark manual openssh-server` or `sudo dnf mark user openssh-server`. If you do not need it, remove it yourself.
 
 ## 2. Set up
