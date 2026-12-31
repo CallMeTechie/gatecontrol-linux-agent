@@ -4,6 +4,14 @@ Releases entstehen automatisch beim Merge auf `main` (`.github/workflows/release
 `[Unreleased]` wird dabei zur Version. · Releases are made automatically on a merge to `main`; the
 `[Unreleased]` section then becomes the version.
 
+## [Unreleased]
+
+* Ein laufender SSH-Dienst gilt der Einrichtungsseite immer als genutzt und bleibt unberührt, auch wenn seine Unit-Datei gelöscht wurde.
+* Der Vermerk „`openssh-server` ist gewollt“ nach einem Update steht einer gleichzeitig gestarteten Installation nicht mehr im Weg.
+  Er kommt nach ein bis zwei Minuten: Rufe `autoremove` erst danach auf.
+* · An SSH service that runs always counts as in use. Noting `openssh-server` as wanted after an update does not get in the way of
+  another installation; it takes one or two minutes, run `autoremove` only afterwards.
+
 ## [1.3.0] — 2026-12-31
 
 * **Einrichtungsseite im Browser.** Nach der Installation des Pakets verbindet der Menüeintrag „GateControl einrichten“ (oder

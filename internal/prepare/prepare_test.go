@@ -371,7 +371,7 @@ var starts = map[string]func(f *fake, svc, sock string){
 	"removed, its socket still active": func(f *fake, _, sock string) { f.without(); f.active[sock] = true },
 	"removed, its socket still active, old settings with passwords": func(f *fake, svc, sock string) {
 		f.without()
-		f.active[sock], f.active[svc] = true, true // (and a server that still runs without its file)
+		f.active[sock] = true
 		f.file("/etc/ssh/sshd_config", passwords)
 	},
 	"removed and locked by the package, its socket still active": func(f *fake, svc, sock string) {
@@ -388,6 +388,7 @@ var starts = map[string]func(f *fake, svc, sock string){
 		f.active[sock] = true // (and the rest of a removed package)
 	},
 	"a server of its own from elsewhere, runs, not switched on": func(f *fake, svc, _ string) { f.without(); f.units[svc], f.active[svc] = "disabled", true },
+	"a server that runs, its unit was deleted":                  func(f *fake, svc, _ string) { f.without(); f.active[svc] = true },
 	"a server of its own from elsewhere, by socket":             func(f *fake, _, sock string) { f.without(); f.units[sock], f.active[sock] = "enabled", true },
 	"a server of its own from elsewhere, stopped":               func(f *fake, svc, _ string) { f.without(); f.units[svc] = "enabled" },
 	"not installed, old settings with passwords": func(f *fake, _, _ string) {
@@ -433,7 +434,7 @@ func (f *fake) snap() before {
 func (f *fake) running() map[string]bool {
 	m := map[string]bool{}
 	for u, a := range f.active {
-		m[u] = a && f.units[u] != "" && !f.byPackage(u)
+		m[u] = a && (strings.HasSuffix(u, ".service") || (f.units[u] != "" && !f.byPackage(u)))
 	}
 	return m
 }

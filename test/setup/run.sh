@@ -244,7 +244,7 @@ if sh_box 'command -v apt-get' >/dev/null; then
 fi
 
 say 'an SSH server of its own from elsewhere: it goes on, nothing comes next to it'
-for kind in file link usrlocal usrlib socket stopped othername; do
+for kind in file link usrlocal usrlib socket deleted stopped othername; do
   in_box sh /own-sshd.sh $kind >"$work/out" 2>&1 || fail "cannot make $kind"
   in_box sh /own-sshd.sh state >"$work/before"
   if [ $kind = stopped ]; then ! grep SSH-2.0 "$work/before" >/dev/null; else grep SSH-2.0 "$work/before" >/dev/null; fi || { cat "$work/before"; fail "$kind: not the state it should be"; }

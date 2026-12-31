@@ -43,7 +43,7 @@ func (s *System) keepDeb(ctx context.Context) (done bool, err error) {
 	if err != nil {
 		return false, err
 	}
-	defer free() // apt-mark itself asks for no lock
+	free() // (only looked at: an apt that starts now must not find it taken. What it overwrites, the next look notes again)
 	out, err := s.Run(ctx, "dpkg-query", "-W", "-f", "${db:Status-Status}", sshPackage)
 	if err != nil || slices.Contains([]string{"", "not-installed", "config-files"}, strings.TrimSpace(out)) {
 		return true, nil //nolint:nilerr // (it fails for a package that was never there)
