@@ -14,6 +14,7 @@ import (
 	"time"
 	"unicode"
 
+	"github.com/CallMeTechie/gatecontrol-linux-agent/internal/api"
 	"github.com/CallMeTechie/gatecontrol-linux-agent/internal/config"
 	"github.com/CallMeTechie/gatecontrol-linux-agent/internal/prepare"
 )
@@ -50,6 +51,9 @@ type Machine interface {
 	Check() error
 	Prepare(ctx context.Context, tmux bool) (prepare.Result, func(), error)
 	Probe(ctx context.Context, server string) error
+	// StartPairing asks GateControl for a code to confirm. api.ErrNoPairing: it does not know that yet.
+	StartPairing(ctx context.Context, o Order, a Account) (*api.Pairing, error)
+	PollPairing(ctx context.Context, server string, p *api.Pairing) (*api.PairAnswer, error)
 	Enroll(ctx context.Context, server, code, name string) error
 	// what is left to do after signing in, kept on disk
 	SavePending(p *config.Pending) error
@@ -76,8 +80,7 @@ type Helper struct {
 	// helperUnit), also when the last call takes a minute
 	Lingering time.Duration
 
-	wire *wire
-	port chan int
+	part *part // the web part that is open, nil: none
 
 	mu      sync.Mutex
 	uid     int
@@ -90,55 +93,87 @@ type Helper struct {
 	notes   []string
 	seen    chan struct{}
 	wg      sync.WaitGroup
+	pairs   pairs
+}
+
+// part is one web part.
+type part struct {
+	wire *wire
+	port chan int
+	lan  *LAN // nil: on this computer only
 }
 
 // NewHelper for the page of the person with this uid.
 func NewHelper(m Machine, log *slog.Logger, lang string, uid int, until time.Time) *Helper {
 	return &Helper{Machine: m, Log: log, Lang: lang, Until: until, Patience: 30 * time.Second, Tick: time.Second, Lingering: 25 * time.Second, uid: uid,
-		port: make(chan int, 1), again: make(chan struct{}, 1), seen: make(chan struct{}), state: State{Phase: PhaseIdle}}
+		again: make(chan struct{}, 1), seen: make(chan struct{}), state: State{Phase: PhaseIdle}}
 }
 
-// Serve answers the web part until it is gone.
-func (h *Helper) Serve(ctx context.Context, in io.Reader, out io.Writer) {
+// Serve answers a web part until it is gone. lan: it is open in the network, with less to do (nil: only on this computer).
+func (h *Helper) Serve(ctx context.Context, in io.Reader, out io.Writer, lan *LAN) {
+	p := &part{wire: newWire(in, out), port: make(chan int, 1), lan: lan}
 	h.mu.Lock()
-	h.wire = newWire(in, out)
+	h.part = p
 	h.mu.Unlock()
+	defer func() {
+		h.mu.Lock()
+		if h.part == p {
+			h.part = nil
+		}
+		h.mu.Unlock()
+	}()
 	port, questions := false, make(chan struct{}, 8)
 	for {
-		m, err := h.wire.receive()
+		m, err := p.wire.receive()
 		if err != nil {
 			return
 		}
 		switch {
 		case m.Port > 0 && m.Port < 65536 && !port:
 			port = true
-			h.port <- m.Port
+			p.port <- m.Port
 		case m.Op == OpSeen:
-			h.mu.Lock()
-			if h.state.Phase == PhaseDone {
-				select {
-				case <-h.seen:
-				default:
-					close(h.seen)
-				}
-			}
-			h.mu.Unlock()
+			h.MarkSeen()
 		case m.ID > 0:
 			questions <- struct{}{} // a few at a time
 			go func() {
 				defer func() { <-questions }()
 				r := message{ID: m.ID}
-				v, err := h.answer(ctx, m.Op, m.Args)
+				v, err := h.answer(ctx, lan, m.Op, m.Args)
 				if err != nil {
 					r.Error = err.Error()
 				} else {
 					r.Data, _ = json.Marshal(v)
 				}
-				_ = h.wire.send(r)
+				_ = p.wire.send(r)
 			}()
 		}
 	}
 }
+
+// MarkSeen: whoever asks has shown the end.
+func (h *Helper) MarkSeen() {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	if h.state.Phase == PhaseDone {
+		select {
+		case <-h.seen:
+		default:
+			close(h.seen)
+		}
+	}
+}
+
+// Again does not wait for the next try.
+func (h *Helper) Again() {
+	select {
+	case h.again <- struct{}{}:
+	default:
+	}
+}
+
+// Language of the person.
+func (h *Helper) Language() string { h.mu.Lock(); defer h.mu.Unlock(); return h.Lang }
 
 // Seen is closed when the browser has shown the end.
 func (h *Helper) Seen() <-chan struct{} { return h.seen }
@@ -153,49 +188,126 @@ func (h *Helper) Settled() bool {
 	return !h.busy || h.stage >= stageVPN
 }
 
+// Busy: something is being done to the computer, or the tunnel is awaited.
+func (h *Helper) Busy() bool { h.mu.Lock(); defer h.mu.Unlock(); return h.busy }
+
 // Done: the computer is connected.
 func (h *Helper) Done() bool { h.mu.Lock(); defer h.mu.Unlock(); return h.state.Phase == PhaseDone }
 
-// Port of the page; it waits for the web part.
-func (h *Helper) Port(ctx context.Context) (int, error) {
-	select {
-	case p := <-h.port:
-		h.port <- p
-		return p, nil
-	case <-ctx.Done():
-		return 0, ctx.Err()
+// Ready waits for the port of the web part (one that was just started) → its number.
+func (h *Helper) Ready(ctx context.Context) (int, error) {
+	t := time.NewTicker(20 * time.Millisecond)
+	defer t.Stop()
+	for {
+		h.mu.Lock()
+		p := h.part
+		h.mu.Unlock()
+		if p != nil {
+			select {
+			case n := <-p.port:
+				p.port <- n
+				return n, nil
+			case <-ctx.Done():
+				return 0, ctx.Err()
+			}
+		}
+		select {
+		case <-t.C:
+		case <-ctx.Done():
+			return 0, ctx.Err()
+		}
+	}
+}
+
+// Person at the computer: whose accounts are offered, and the language.
+func (h *Helper) Person(uid int, lang string) {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	h.uid = uid
+	if lang == "de" || lang == "en" {
+		h.Lang = lang
 	}
 }
 
 // Link makes a new key for the browser of this person → the address to open. An older key ends.
 func (h *Helper) Link(ctx context.Context, uid int, lang string) (string, error) {
-	port, err := h.Port(ctx)
+	port, err := h.Ready(ctx)
 	if err != nil {
 		return "", err
 	}
+	h.Person(uid, lang)
 	key := token()
 	sum := sha256.Sum256([]byte(key))
 	h.mu.Lock()
-	h.uid = uid
-	if lang == "de" || lang == "en" {
-		h.Lang = lang
-	}
-	o := open{KeySum: hex.EncodeToString(sum[:]), UID: uid, Lang: h.Lang}
-	w := h.wire
+	o, p := open{KeySum: hex.EncodeToString(sum[:]), UID: uid, Lang: h.Lang}, h.part
 	h.mu.Unlock()
-	if err := w.send(message{Open: &o}); err != nil {
+	if p == nil || p.lan != nil {
+		return "", errors.New("no page")
+	}
+	if err := p.wire.send(message{Open: &o}); err != nil {
 		return "", err
 	}
 	return fmt.Sprintf("http://127.0.0.1:%d/#%s", port, key), nil
 }
 
-func (h *Helper) answer(ctx context.Context, op string, args json.RawMessage) (any, error) {
+func (h *Helper) answer(ctx context.Context, lan *LAN, op string, args json.RawMessage) (any, error) {
+	if op == OpPIN {
+		var a struct {
+			PIN string `json:"pin"`
+		}
+		if lan == nil || json.Unmarshal(args, &a) != nil {
+			return nil, errors.New("invalid")
+		}
+		return lan.try(a.PIN)
+	}
+	if lan != nil && (!lan.isOpen() || op == OpConnect || op == OpProbe) {
+		return nil, errors.New("not_here")
+	}
 	switch op {
 	case OpInfo:
 		h.mu.Lock()
 		uid := h.uid
 		h.mu.Unlock()
-		return Info{Name: h.Machine.Hostname(), Accounts: h.Machine.Accounts(uid), Desktop: h.Machine.Desktop(), Until: h.Until, AnyAccount: uid < 0}, nil
+		i := Info{Name: h.Machine.Hostname(), Accounts: h.Machine.Accounts(uid), Desktop: h.Machine.Desktop(), Until: h.Until}
+		if lan != nil {
+			i.LAN, i.Server, i.Until = true, lan.Server, lan.Until
+		} else {
+			i.AnyAccount = uid < 0
+		}
+		return i, nil
+	case OpName:
+		var n struct {
+			Name string `json:"name"`
+		}
+		if json.Unmarshal(args, &n) != nil {
+			return nil, errors.New("invalid")
+		}
+		if !ValidName(cleanName(n.Name)) {
+			return probeAnswer{Problem: h.problem("name_invalid")}, nil
+		}
+		return probeAnswer{Found: true}, nil
+	case OpPair:
+		var o Order
+		if json.Unmarshal(args, &o) != nil {
+			return nil, errors.New("invalid")
+		}
+		if lan != nil {
+			o.Server = lan.Server // whatever the page says
+		}
+		more := func() bool { return true }
+		if lan != nil {
+			// a choice that does not work is only said to the page: the code that waits stays (anybody who read the PIN along could
+			// end it otherwise, as often as they like)
+			x := o
+			if _, wrong := h.checked(&x); wrong != "" {
+				return State{Phase: PhaseFailed, Problem: h.problem(wrong)}, nil
+			}
+			more = lan.another
+		}
+		if err := h.pair(ctx, o, more); err != nil {
+			return nil, err
+		}
+		return h.State(), nil
 	case OpProbe:
 		var p Probe
 		if json.Unmarshal(args, &p) != nil {
@@ -207,15 +319,12 @@ func (h *Helper) answer(ctx context.Context, op string, args json.RawMessage) (a
 		if json.Unmarshal(args, &o) != nil {
 			return nil, errors.New("invalid")
 		}
-		if err := h.connect(ctx, o); err != nil {
+		if err := h.Connect(ctx, o); err != nil {
 			return nil, err
 		}
 		return h.State(), nil
 	case OpAgain:
-		select {
-		case h.again <- struct{}{}:
-		default:
-		}
+		h.Again()
 		return h.State(), nil
 	case OpState:
 		return h.State(), nil
@@ -230,6 +339,8 @@ func (h *Helper) State() State {
 	s := h.state
 	s.Steps = append([]Step(nil), s.Steps...)
 	s.SignedIn = h.stage >= stageShare
+	s.Paired = s.Phase != PhaseIdle && h.pairs.used
+	s.NoPairing = h.pairs.none
 	if s.Problem != nil {
 		s.Details = strings.Join(h.details, "\n")
 	}
@@ -277,53 +388,74 @@ const (
 	stageRegister
 )
 
-// connect checks the order and begins. The code is only handed on, never kept.
-func (h *Helper) connect(ctx context.Context, o Order) error {
-	refuse := func(code string) error {
-		h.mu.Lock()
-		defer h.mu.Unlock()
-		if h.busy || h.stage >= stageShare {
-			return errors.New("busy")
-		}
-		h.state = State{Phase: PhaseFailed, Problem: h.problem(code)}
-		h.details = nil
-		return nil
-	}
-	o.Name = strings.TrimSpace(o.Name)
-	if n := len([]rune(o.Name)); n == 0 || n > 60 || strings.ContainsFunc(o.Name, func(r rune) bool { return !unicode.IsPrint(r) }) {
-		return refuse("name_invalid")
-	}
-	h.mu.Lock()
-	uid := h.uid
-	h.mu.Unlock()
-	known := false
-	for _, a := range h.Machine.Accounts(uid) {
-		known = known || a.Name == o.Account
-	}
-	if !known {
-		return refuse("account_invalid")
-	}
-	server, err := config.NormalizeServer(o.Server)
-	if err != nil || len(server) > 260 {
-		return refuse("server_invalid")
-	}
-	code, ok := NormalizeCode(o.Code)
-	if !ok {
-		return refuse("code_invalid")
-	}
-	if h.Machine.Enrolled() {
-		return refuse("connected_already")
-	}
-	o.Server, o.Code = server, ""
-	o.Desktop = o.Desktop && h.Machine.Desktop() != ""
-
+// refuse an order before anything was done.
+func (h *Helper) refuse(code string) error {
 	h.mu.Lock()
 	defer h.mu.Unlock()
 	if h.busy || h.stage >= stageShare {
 		return errors.New("busy")
 	}
+	h.pairs.stop()
+	h.state = State{Phase: PhaseFailed, Problem: h.problem(code)}
+	h.details = nil
+	return nil
+}
+
+// checked puts an order in order → its account; code: what is wrong with it.
+func (h *Helper) checked(o *Order) (a Account, code string) {
+	o.Name = cleanName(o.Name)
+	if !ValidName(o.Name) {
+		return a, "name_invalid"
+	}
+	h.mu.Lock()
+	uid := h.uid
+	h.mu.Unlock()
+	for _, x := range h.Machine.Accounts(uid) {
+		if x.Name == o.Account {
+			a = x
+		}
+	}
+	if a.Name == "" {
+		return a, "account_invalid"
+	}
+	server, err := config.NormalizeServer(o.Server)
+	if err != nil || len(server) > 260 {
+		return a, "server_invalid"
+	}
+	if h.Machine.Enrolled() {
+		return a, "connected_already"
+	}
+	o.Server = server
+	o.Desktop = o.Desktop && h.Machine.Desktop() != ""
+	return a, ""
+}
+
+// Connect with a code that was typed in. It is only handed on, never kept.
+func (h *Helper) Connect(ctx context.Context, o Order) error {
+	_, wrong := h.checked(&o)
+	code, ok := NormalizeCode(o.Code)
+	if wrong == "" && !ok {
+		wrong = "code_invalid"
+	}
+	if wrong != "" {
+		return h.refuse(wrong)
+	}
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	if h.busy || h.stage >= stageShare {
+		return errors.New("busy")
+	}
+	h.pairs.stop()
+	h.pairs.used = false
+	h.begin(ctx, o, code)
+	return nil
+}
+
+// begin the work (h.mu is held).
+func (h *Helper) begin(ctx context.Context, o Order, code string) {
+	o.Code = ""
 	h.busy, h.order, h.stage, h.notes = true, o, stageCheck, nil
-	h.details = []string{"gatecontrol-agent " + h.Machine.Version(), "GateControl: " + server, h.t("Konto: ", "Account: ") + o.Account}
+	h.details = []string{"gatecontrol-agent " + h.Machine.Version(), "GateControl: " + o.Server, h.t("Konto: ", "Account: ") + o.Account}
 	h.state = State{Phase: PhaseWorking, Steps: h.steps()}
 	h.wg.Add(1)
 	go func() {
@@ -333,14 +465,17 @@ func (h *Helper) connect(ctx context.Context, o Order) error {
 			h.afterwards(ctx, false)
 		}
 	}()
-	return nil
 }
 
 func (h *Helper) steps() []Step {
+	code := h.t("Code einlösen", "Redeem the code")
+	if h.pairs.used {
+		code = h.t("In GateControl bestätigt", "Confirmed in GateControl")
+	}
 	return []Step{
 		{ID: "reach", Title: h.t("GateControl ist erreichbar", "GateControl can be reached")},
 		{ID: "prepare", Title: h.t("Rechner vorbereiten", "Prepare the computer")},
-		{ID: "code", Title: h.t("Code einlösen", "Redeem the code")},
+		{ID: "code", Title: code},
 		{ID: "ssh", Title: h.t("Terminalzugang einrichten", "Set terminal access up")},
 		{ID: "vpn", Title: h.t("Sichere Verbindung aufbauen", "Build the secure connection")},
 		{ID: "register", Title: h.t("In GateControl anmelden", "Sign in to GateControl")},
@@ -476,10 +611,16 @@ func (h *Helper) untilSignedIn(ctx context.Context, code string) bool {
 	if err := h.Machine.Enroll(long, o.Server, code, o.Name); err != nil {
 		undo() // as before: nobody can sign in over SSH
 		h.Machine.ClearPending()
+		h.forget(codeOf(err))
 		h.fail("code", err)
 		return false
 	}
-	h.step("code", "ok", h.t("Code angenommen", "Code accepted"), "")
+	h.forget("")
+	accepted := h.t("Code angenommen", "Code accepted")
+	if h.wasPaired() {
+		accepted = h.t("In GateControl bestätigt", "Confirmed in GateControl")
+	}
+	h.step("code", "ok", accepted, "")
 	h.Log.Info("signed in", "server", o.Server)
 	h.setStage(stageShare)
 	if r.FreshSSH {

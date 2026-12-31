@@ -64,6 +64,9 @@ type app struct {
 
 func main() {
 	a := &app{in: os.Stdin, out: os.Stdout, errw: os.Stderr, store: config.Store{P: config.DefaultPaths()}, lang: langOf(os.Getenv), uid: os.Getuid(), sys: hostSystem{}}
+	if len(os.Args) < 2 || (os.Args[1] != "mcp" && os.Args[1] != "setup-web") { // (those two speak with a program)
+		a.out, a.errw = &plain{w: os.Stdout}, &plain{w: os.Stderr}
+	}
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	err := a.main(ctx, os.Args[1:])
 	stop()
@@ -109,6 +112,7 @@ func (a *app) usage() string {
 	return a.t(`gatecontrol-agent – GateControl-Fernzugriff für Linux
 
   sudo gatecontrol-agent setup                        (Einrichtungsseite im Browser dieses Rechners)
+  sudo gatecontrol-agent setup <server> [--lan]       (hier in der Konsole, bestätigt am Handy; --lan: Seite im Heimnetz)
   sudo gatecontrol-agent enroll <server> <code> [--name NAME] [--wg netlink|wg-quick]
   sudo gatecontrol-agent enroll <server> --code-stdin (Code von der Standardeingabe, nicht in der Prozessliste)
   sudo gatecontrol-agent share ssh --as KONTO [--tmux] [--install-tmux] | share ssh off
@@ -125,6 +129,7 @@ func (a *app) usage() string {
 		`gatecontrol-agent – GateControl remote access for Linux
 
   sudo gatecontrol-agent setup                        (set-up page in the browser of this computer)
+  sudo gatecontrol-agent setup <server> [--lan]       (here in the console, confirmed with the phone; --lan: page in the home network)
   sudo gatecontrol-agent enroll <server> <code> [--name NAME] [--wg netlink|wg-quick]
   sudo gatecontrol-agent enroll <server> --code-stdin (code from standard input, not in the process list)
   sudo gatecontrol-agent share ssh --as ACCOUNT [--tmux] [--install-tmux] | share ssh off
@@ -184,7 +189,7 @@ func (a *app) main(ctx context.Context, args []string) error {
 	case "setup-helper":
 		return a.setupHelper(ctx, rest)
 	case "setup-web":
-		return a.setupWeb(ctx)
+		return a.setupWeb(ctx, rest)
 	case "mcp":
 		return a.mcp(ctx, rest)
 	case "version", "--version", "-v":

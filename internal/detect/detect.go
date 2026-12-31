@@ -135,6 +135,20 @@ func (s *System) OSOf() OS {
 	return o
 }
 
+// PrettyName of the system as a person knows it ("Debian GNU/Linux 13 (trixie)").
+func (s *System) PrettyName() string {
+	b, err := os.ReadFile(s.path("etc/os-release"))
+	if err != nil {
+		return ""
+	}
+	for l := range strings.Lines(string(b)) {
+		if v, ok := strings.CutPrefix(l, "PRETTY_NAME="); ok {
+			return clip(strings.Trim(strings.TrimSpace(v), `"'`), 120)
+		}
+	}
+	return ""
+}
+
 func clip(s string, n int) string {
 	if len(s) > n {
 		return s[:n]

@@ -24,6 +24,8 @@ jobs:
           version: v2.5.0
       - name: Tests (race)
         run: go test -race -count=1 ./...
+      - name: The licences of everything that is built in
+        run: go run ./scripts/licenses | diff - packaging/THIRD-PARTY-LICENSES
       - name: nftables ruleset is valid (nft -c)
         run: |
           sudo apt-get install -y --no-install-recommends nftables || (sudo apt-get update && sudo apt-get install -y --no-install-recommends nftables)
@@ -79,7 +81,7 @@ jobs:
           dpkg-deb --contents "$deb" | grep -q './usr/lib/systemd/system/gatecontrol-agent-ssh.path'
           dpkg-deb --contents "$deb" | grep -q './usr/lib/systemd/system/gatecontrol-agent-ssh.service'
           dpkg-deb --contents "$deb" | grep './usr/lib/systemd/system/gatecontrol-agent-keep-ssh.service' >/dev/null
-          for f in usr/lib/gatecontrol-agent/setup usr/share/applications/gatecontrol-agent-setup.desktop usr/share/polkit-1/actions/de.callmetechie.gatecontrol-agent.policy; do
+          for f in usr/share/licenses/gatecontrol-agent/THIRD-PARTY-LICENSES usr/lib/gatecontrol-agent/setup usr/share/applications/gatecontrol-agent-setup.desktop usr/share/polkit-1/actions/de.callmetechie.gatecontrol-agent.policy; do
             dpkg-deb --contents "$deb" | grep "./$f" >/dev/null
           done
       - uses: actions/upload-artifact@v4
@@ -151,7 +153,7 @@ jobs:
     name: Set-up on ${{ matrix.base }}
     needs: build
     runs-on: ubuntu-latest
-    timeout-minutes: 30
+    timeout-minutes: 60
     strategy:
       fail-fast: false
       matrix:
@@ -175,6 +177,33 @@ jobs:
           BASE: ${{ matrix.base }}
           PACKAGE: ${{ matrix.package }}
         run: sudo env "PATH=$PATH" test/setup/run.sh "$BASE" dist/$PACKAGE
+
+  console:
+    name: Set-up in the console on ${{ matrix.base }}
+    needs: build
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { base: 'debian:13', package: '*.deb' }
+          - { base: 'ubuntu:24.04', package: '*.deb' }
+          - { base: 'fedora:43', package: '*.rpm' }
+          - { base: 'archlinux:latest', package: '*.pkg.tar.zst' }
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+      - uses: actions/download-artifact@v4
+        with: { name: packages-amd64, path: dist }
+      - run: sudo modprobe wireguard
+      - name: A code to confirm, the page in the home network, an older GateControl
+        env:
+          BASE: ${{ matrix.base }}
+          PACKAGE: ${{ matrix.package }}
+        run: sudo env "PATH=$PATH" GC_TEST_RENTED=1 test/setup/console.sh "$BASE" dist/$PACKAGE
 
   update:
     name: Update from 1.2.0 on ${{ matrix.base }} keeps the SSH server

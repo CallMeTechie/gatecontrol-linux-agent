@@ -52,8 +52,11 @@ address for the browser.)
 
 1. **This computer:** name, account for the terminal (your own or a new one, `gcwartung`, without administrator rights; never root),
    “Sessions keep running” (tmux) and, when there is a desktop server, “Share the desktop”.
-2. **Confirm:** the address you open GateControl with in the browser, and the code from **Remote access › Add device › “Linux device
-   with agent”**.
+2. **Confirm:** enter the address you open GateControl with in the browser. Then the page shows a code and a QR code. Scan it with the
+   phone, sign in to GateControl, type the code in and confirm. Name, account and desktop are shown there. The QR code only opens the
+   page, you always type the code yourself. It is valid for 10 minutes; administrators can confirm. Or choose “Type a code in” and use
+   the setup code from **Remote access › Add device › “Linux device with agent”**. When your GateControl does not know confirming yet, the
+   page shows only that field.
 3. **Check:** the page installs what is missing, redeems the code and waits for the VPN. When it gets stuck it says why. “Copy
    details” takes the particulars along, without code and keys.
 4. **Done:** go on in GateControl. Whether permitted people connect without a code was your choice there when you created the code.
@@ -72,7 +75,29 @@ Good to know:
 * SSH that runs or starts with the computer keeps its settings. When it is switched on but stopped, it is only started if it takes no
   passwords. When an administrator locked it (`systemctl mask`), it stays locked.
 
-### In the console
+### Without a screen: confirm with the phone
+
+```
+sudo gatecontrol-agent setup gate.example.org
+```
+
+The console shows the code and a QR code. Confirm with the phone as above, then the computer sets up the rest. Without options it takes
+its host name and the account that called `sudo`, else `gcwartung`. Options: `--user ACCOUNT`, `--name NAME`, `--no-tmux`, `--desktop`.
+Key 3 takes a setup code. Ctrl+C stops; as long as nothing is confirmed nothing was changed.
+
+**Key 2** (or `--lan`) opens the set-up page in the home network, for the phone or another PC. The console tells the address and the PIN.
+The rules are stricter there, for somebody in the home network could read along:
+
+* Only when you ask for it, only at the private address of the computer (port 8765), only for devices in the same network, at most 30
+  minutes.
+* One PIN, one browser. After 5 wrong PINs the page is closed.
+* The address of GateControl is fixed, and a setup code cannot be typed in there.
+* Only your confirmation in GateControl connects the computer. Compare code, name and account there with the **console**.
+* When you close the console the page closes.
+* Never on computers with a public address, never on rented ones and never when the internet connection goes through a VPN. The console
+  says why. Then confirm with the code in the console.
+
+### In the console, with a setup code
 
 1. In the portal under **My devices › Add device** create a code (or get one from an administrator). It is valid
    for 10 minutes and only once.

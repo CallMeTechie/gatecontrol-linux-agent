@@ -491,7 +491,7 @@ func (a *app) renderStatus(s agent.Status, now time.Time) {
 		fmt.Fprintf(a.out, "\n  %s  %s  (%s)\n", a.t("Code:", "Code:"), spaced(s.Code.Code), a.t(fmt.Sprintf("noch %d Min., einmalig", left), fmt.Sprintf("%d min left, single use", left)))
 	}
 	for _, r := range s.Requests {
-		fmt.Fprintf(a.out, "  %s %s: %s %s (%s) – sudo gatecontrol-agent allow %s\n", a.t("Anfrage", "Request"), r.ID, r.From, r.Kind, r.Mode, r.ID)
+		fmt.Fprintf(a.out, "  %s %s: %s %s (%s) – sudo gatecontrol-agent allow %s\n", a.t("Anfrage", "Request"), r.ID, api.OneLine(r.From), r.Kind, r.Mode, r.ID)
 	}
 }
 
@@ -534,7 +534,7 @@ func (a *app) requests(ctx context.Context) error {
 		return nil
 	}
 	for _, r := range rs {
-		fmt.Fprintf(a.out, "%s  %s  %s  %s  %s\n", r.ID, r.From, r.Kind, r.Mode, a.t("bis ", "until ")+r.ExpiresAt.Local().Format("15:04:05"))
+		fmt.Fprintf(a.out, "%s  %s  %s  %s  %s\n", r.ID, api.OneLine(r.From), r.Kind, r.Mode, a.t("bis ", "until ")+r.ExpiresAt.Local().Format("15:04:05"))
 	}
 	return nil
 }

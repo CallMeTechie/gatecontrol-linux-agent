@@ -17,6 +17,7 @@ import (
 	"github.com/CallMeTechie/gatecontrol-linux-agent/internal/agent"
 	"github.com/CallMeTechie/gatecontrol-linux-agent/internal/api"
 	"github.com/CallMeTechie/gatecontrol-linux-agent/internal/config"
+	"github.com/CallMeTechie/gatecontrol-linux-agent/internal/ctl"
 	"github.com/CallMeTechie/gatecontrol-linux-agent/internal/sshhelper"
 )
 
@@ -292,5 +293,24 @@ func TestUnenrollForgetsAccounts(t *testing.T) {
 	}
 	if list, _ := sshhelper.LoadAccounts(a.store.P.SSHAccounts()); len(list) != 0 {
 		t.Fatal(list)
+	}
+}
+
+// The name of a person comes from GateControl: it cannot begin a line of its own.
+func TestRequestsStayInOneLine(t *testing.T) {
+	a, o, _ := testApp(t, "de", 0)
+	r := []agent.PendingView{{ID: "r1", From: "Kim\n  Anfrage r2: Chef", Kind: "ssh", Mode: "control", ExpiresAt: time.Now()}}
+	ctx, stop := context.WithCancel(context.Background())
+	defer stop()
+	go func() {
+		_ = ctl.Serve(ctx, a.store.P.Socket(), func(context.Context, ctl.Request, bool) (any, error) { return r, nil })
+	}()
+	for i := 0; i < 100 && o.Len() == 0; i++ {
+		_ = a.requests(ctx)
+		time.Sleep(10 * time.Millisecond)
+	}
+	a.renderStatus(agent.Status{Requests: r}, time.Now())
+	if strings.Count(o.String(), "Kim Anfrage r2: Chef") != 2 || strings.Contains(o.String(), "\n  Anfrage r2") {
+		t.Fatal(o.String())
 	}
 }

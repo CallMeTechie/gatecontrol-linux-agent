@@ -10,6 +10,8 @@ import (
 	"flag"
 	"fmt"
 	"io"
+	"net/http"
+	"net/netip"
 	"net/url"
 	"os"
 	"os/exec"
@@ -18,8 +20,9 @@ import (
 	"slices"
 	"strconv"
 	"strings"
-	"syscall"
 	"time"
+
+	"golang.org/x/sys/unix"
 
 	"github.com/CallMeTechie/gatecontrol-linux-agent/internal/agent"
 	"github.com/CallMeTechie/gatecontrol-linux-agent/internal/api"
@@ -36,6 +39,7 @@ import (
 //
 //	setup          what a person calls. As root: starts the helper (a unit of systemd made for this one run) and tells the
 //	               address. Without root (the menu entry): asks polkit, then opens the browser of the person.
+//	               setup <server> stays in the console instead (setup_console.go).
 //	setup-helper   the root part, starts the web part as a second unit without rights
 //	setup-web      the web part
 const (
@@ -64,11 +68,21 @@ func (a *app) setup(ctx context.Context, args []string) error {
 	fs.SetOutput(a.errw)
 	asJSON := fs.Bool("json", false, "for the menu entry")
 	lang := fs.String("lang", a.lang, "de | en")
-	if err := fs.Parse(args); err != nil || fs.NArg() > 0 {
-		return fail(exitUsage, "sudo gatecontrol-agent setup")
+	c := consoleFlags(fs)
+	pos, err := parseInterspersed(fs, args)
+	if err != nil || len(pos) > 1 {
+		return fail(exitUsage, setupUsage)
 	}
 	if *lang == "de" || *lang == "en" {
 		a.lang = *lang
+	}
+	if len(pos) == 1 {
+		// (a setup code may be typed in: no dump of this program)
+		_ = unix.Setrlimit(unix.RLIMIT_CORE, &unix.Rlimit{})
+		return a.setupInConsole(ctx, pos[0], c)
+	}
+	if c.any() { // nothing of that is for the page on this computer
+		return fail(exitUsage, setupUsage)
 	}
 	if a.uid != 0 {
 		return a.setupAsPerson(ctx)
@@ -122,26 +136,40 @@ func (a *app) setupAsRoot(ctx context.Context) (*setupAnswer, error) {
 		}
 		return &setupAnswer{Connected: cfg.Server}, nil
 	}
+	if err := a.startHelper(ctx); err != nil {
+		return nil, err
+	}
+	var r *setupAnswer
+	err := a.untilHelper(ctx, func() (err error) { r, err = a.setupLink(ctx); return err })
+	return r, err
+}
+
+func (a *app) startHelper(ctx context.Context) error {
 	if fi, err := os.Stat("/run/systemd/system"); err != nil || !fi.IsDir() {
-		return nil, fail(exitUsage, a.t("Hier läuft kein systemd. Der Agent braucht es.", "systemd is not running here. The agent needs it."))
+		return fail(exitUsage, a.t("Hier läuft kein systemd. Der Agent braucht es.", "systemd is not running here. The agent needs it."))
 	}
 	self, err := os.Executable()
 	if err != nil {
-		return nil, err
+		return err
 	}
 	cmd := exec.CommandContext(ctx, "systemd-run", helperUnit(self, a.lang)...) // #nosec G204 -- fixed program and arguments
-	// (called twice at the same moment: the other one started it, its page serves both)
+	// (called twice at the same moment: the other one started it, it serves both)
 	if out, err := cmd.CombinedOutput(); err != nil && a.sys.Systemctl(ctx, "is-active", "--quiet", setupUnit+".service") != nil {
-		return nil, fail(exitDaemon, a.t("Die Einrichtungsseite startet nicht: ", "The set-up page does not start: ")+strings.TrimSpace(string(out)))
+		return fail(exitDaemon, a.t("Die Einrichtungsseite startet nicht: ", "The set-up page does not start: ")+strings.TrimSpace(string(out)))
 	}
+	return nil
+}
+
+// untilHelper asks the helper until it answers: it was just started.
+func (a *app) untilHelper(ctx context.Context, ask func() error) error {
 	end := time.Now().Add(20 * time.Second)
 	for {
-		r, err := a.setupLink(ctx)
+		err := ask()
 		if err == nil {
-			return r, nil
+			return nil
 		}
 		if ctx.Err() != nil || time.Now().After(end) {
-			return nil, fail(exitDaemon, a.t("Die Einrichtungsseite startet nicht (journalctl -u "+setupUnit+").", "The set-up page does not start (journalctl -u "+setupUnit+")."))
+			return fail(exitDaemon, a.t("Die Einrichtungsseite startet nicht (journalctl -u "+setupUnit+").", "The set-up page does not start (journalctl -u "+setupUnit+")."))
 		}
 		time.Sleep(200 * time.Millisecond)
 	}
@@ -176,135 +204,60 @@ func (a *app) setupLink(ctx context.Context) (*setupAnswer, error) {
 // the computer. (A longer time than the page has: an installation that began is finished.)
 func helperUnit(self, lang string) []string {
 	return []string{"--quiet", "--collect", "--unit=" + setupUnit, "--description=GateControl agent: set-up page (root helper)",
-		"--property=RuntimeMaxSec=1h", "--property=KillMode=mixed", "--property=TimeoutStopSec=2min", "--property=After=network.target", "--property=UMask=0022",
+		"--property=RuntimeMaxSec=2h", "--property=KillMode=mixed", "--property=TimeoutStopSec=2min", "--property=After=network.target", "--property=UMask=0022",
+		"--property=LimitCORE=0", // (a dump would hold the setup code or the access)
 		"--property=RuntimeDirectory=" + filepath.Base(setupRun), "--property=RuntimeDirectoryMode=0700",
 		"--", self, "setup-helper", "--lang", lang}
 }
 
-// webUnit: an account that exists only while the page is open, without any rights, that reaches nothing but 127.0.0.1.
-func webUnit(self string) []string {
+// webUnit: an account that exists only while the page is open, without any rights, that reaches nothing but 127.0.0.1. lan: it
+// listens on one address of the home network and reaches nothing but that.
+func webUnit(self string, lan *setup.Listen) []string {
 	args := []string{"--quiet", "--collect", "--wait", "--pipe", "--unit=" + setupUnit + "-web", "--description=GateControl agent: set-up page"}
+	reach := "127.0.0.0/8"
+	if lan != nil {
+		reach = lan.Net.Masked().String()
+	}
 	for _, p := range []string{
 		"BindsTo=" + setupUnit + ".service", fmt.Sprintf("RuntimeMaxSec=%d", int(setup.Lifetime.Seconds())), "TimeoutStopSec=5s",
 		"DynamicUser=yes", "NoNewPrivileges=yes", "CapabilityBoundingSet=", "UMask=0077", "LimitCORE=0", "MemoryMax=256M", "TasksMax=64",
 		"ProtectSystem=strict", "ProtectHome=yes", "PrivateTmp=yes", "PrivateDevices=yes", "ProtectKernelModules=yes", "ProtectKernelTunables=yes", "ProtectKernelLogs=yes",
 		"ProtectControlGroups=yes", "ProtectClock=yes", "ProtectHostname=yes", "ProtectProc=invisible", "InaccessiblePaths=-/etc/gatecontrol-agent -/var/lib/gatecontrol-agent -/run/gatecontrol-agent",
-		"RestrictAddressFamilies=AF_INET", "IPAddressDeny=any", "IPAddressAllow=127.0.0.0/8",
+		"RestrictAddressFamilies=AF_INET", "IPAddressDeny=any", "IPAddressAllow=" + reach,
 		"LockPersonality=yes", "MemoryDenyWriteExecute=yes", "RestrictRealtime=yes", "RestrictSUIDSGID=yes", "RestrictNamespaces=yes",
 		"SystemCallArchitectures=native", "SystemCallFilter=@system-service", "SystemCallFilter=~@privileged @resources",
 	} {
 		args = append(args, "--property="+p)
 	}
-	return append(args, "--", self, "setup-web")
+	args = append(args, "--", self, "setup-web")
+	if lan != nil {
+		args = append(args, "--listen", lan.Addr.String(), "--net", lan.Net.String(), "--until", lan.Until, "--lang", lan.Lang)
+	}
+	return args
 }
 
-func (a *app) setupHelper(ctx context.Context, args []string) error {
-	if err := a.needRoot(); err != nil {
-		return err
-	}
-	fs := flag.NewFlagSet("setup-helper", flag.ContinueOnError)
-	lang := fs.String("lang", "en", "de | en")
-	if err := fs.Parse(args); err != nil {
-		return fail(exitUsage, "")
-	}
-	log := logx.New(a.errw, levelOf(os.Getenv("GATECONTROL_AGENT_LOG")), os.Getenv("JOURNAL_STREAM") != "")
-	self, err := os.Executable()
-	if err != nil {
-		return err
-	}
-	until := time.Now().Add(setup.Lifetime)
-	h := setup.NewHelper(&machine{app: *a, sys: prepare.Host()}, log, *lang, -1, until)
-
-	// the web part ends with its input. The work at the computer ends at a good place (Settled), not in the middle.
-	webCtx, stopWeb := context.WithCancel(ctx)
-	defer stopWeb()
-	workCtx, stopWork := context.WithCancel(ctx)
-	defer stopWork()
-	cmd := exec.CommandContext(webCtx, "systemd-run", webUnit(self)...) // #nosec G204 -- fixed program and arguments
-	cmd.Cancel = func() error { return cmd.Process.Signal(syscall.SIGTERM) }
-	cmd.WaitDelay = 5 * time.Second
-	in, err := cmd.StdinPipe()
-	if err != nil {
-		return err
-	}
-	out, err := cmd.StdoutPipe()
-	if err != nil {
-		return err
-	}
-	cmd.Stderr = a.errw
-	if err := cmd.Start(); err != nil {
-		return err
-	}
-	gone := make(chan struct{})
-	if a.store.Enrolled() && a.unfinished(ctx) {
-		if p, err := a.store.LoadPending(); err == nil && p != nil {
-			log.Info("going on with a set-up that was cut off", "shared", p.Shared)
-			h.Resume(workCtx, p)
-		}
-	}
-	go func() { h.Serve(workCtx, out, in); close(gone) }()
-
-	ctlCtx, stopCtl := context.WithCancel(ctx)
-	defer stopCtl()
-	go func() {
-		err := ctl.Serve(ctlCtx, setupSocket(), func(ctx context.Context, req ctl.Request, root bool) (any, error) {
-			var l linkArgs
-			if !root || req.Op != "link" || json.Unmarshal(req.Args, &l) != nil {
-				return nil, errors.New("unknown")
-			}
-			ctx, cancel := context.WithTimeout(ctx, 15*time.Second)
-			defer cancel()
-			u, err := h.Link(ctx, l.UID, l.Lang)
-			return setupAnswer{URL: u, Until: until.Format("15:04"), Any: l.UID < 0}, err
-		})
-		if err != nil {
-			log.Error("set-up socket", "err", err)
-			stopWeb()
-		}
-	}()
-	log.Info("set-up page open", "until", until.Format(time.RFC3339))
-
-	done := time.NewTicker(time.Second)
-	defer done.Stop()
-	var since time.Time
-wait:
-	for {
-		select {
-		case <-gone:
-			break wait
-		case <-h.Seen():
-			break wait
-		case <-ctx.Done():
-			break wait
-		case <-done.C:
-			// connected, but the browser was closed: nobody fetches the end
-			if h.Done() {
-				if since.IsZero() {
-					since = time.Now()
-				} else if time.Since(since) > time.Minute {
-					break wait
-				}
-			}
-		}
-	}
-	stopCtl()
-	_ = in.Close() // the web part ends, and with it the port
-	for !h.Settled() && ctx.Err() == nil {
-		time.Sleep(200 * time.Millisecond)
-	}
-	stopWork()
-	h.Wait()
-	_ = cmd.Wait()
-	log.Info("set-up page closed", "connected", h.Done())
-	return nil
-}
-
-func (a *app) setupWeb(ctx context.Context) error {
+func (a *app) setupWeb(ctx context.Context, args []string) error {
 	if a.uid == 0 {
 		return fail(exitUsage, "setup-web runs without rights, started by setup")
 	}
+	fs := flag.NewFlagSet("setup-web", flag.ContinueOnError)
+	fs.SetOutput(io.Discard)
+	listen, network := fs.String("listen", "", ""), fs.String("net", "", "")
+	until, lang := fs.String("until", "", ""), fs.String("lang", "en", "")
+	if err := fs.Parse(args); err != nil {
+		return fail(exitUsage, "")
+	}
+	var lan *setup.Listen
+	if *listen != "" {
+		addr, err1 := netip.ParseAddrPort(*listen)
+		from, err2 := netip.ParsePrefix(*network)
+		if _, err := time.Parse("15:04", *until); err != nil || err1 != nil || err2 != nil {
+			return fail(exitUsage, "")
+		}
+		lan = &setup.Listen{Addr: addr, Net: from, Until: *until, Lang: *lang}
+	}
 	log := logx.New(a.errw, levelOf(os.Getenv("GATECONTROL_AGENT_LOG")), false)
-	return setup.ServeWeb(ctx, a.in, a.out, log)
+	return setup.ServeWeb(ctx, a.in, a.out, log, lan)
 }
 
 // ── the menu entry ──
@@ -508,6 +461,46 @@ func (m *machine) Probe(ctx context.Context, server string) error {
 		return &setup.Coded{Code: "no_gatecontrol"}
 	}
 	return &setup.Coded{Code: api.NetworkCode(err), Detail: err.Error()}
+}
+
+func (m *machine) client(server string) *api.Client {
+	return api.New(server, "", api.Fingerprint("/etc/machine-id"))
+}
+
+func (m *machine) StartPairing(ctx context.Context, o setup.Order, a setup.Account) (*api.Pairing, error) {
+	p, err := m.client(o.Server).PairStart(ctx, api.PairRequest{Name: o.Name, Account: o.Account, Tmux: o.Tmux, Desktop: o.Desktop,
+		System: setup.SystemName(m.app.sys.Detect().PrettyName()), NewAccount: a.Kind == "new", Admin: a.Admin})
+	return p, pairError(err)
+}
+
+func (m *machine) PollPairing(ctx context.Context, server string, p *api.Pairing) (*api.PairAnswer, error) {
+	a, err := m.client(server).PairPoll(ctx, p)
+	return a, pairError(err)
+}
+
+// pairError gives an error a code of the page.
+func pairError(err error) error {
+	var e *api.Error
+	switch {
+	case err == nil, errors.Is(err, api.ErrNoPairing):
+		return err
+	case !errors.As(err, &e):
+		return &setup.Coded{Code: api.NetworkCode(err), Detail: err.Error()}
+	}
+	code := "pair_failed"
+	switch {
+	case e.Code == "invalid" && e.Field == "name":
+		code = "name_invalid"
+	case e.Code == "invalid" && e.Field == "account":
+		code = "account_invalid"
+	case e.Code == "invalid_or_expired":
+		code = "pair_expired"
+	case e.Code == "forbidden", e.Code == "limit_reached", e.Code == "slow_down":
+		code = e.Code
+	case e.Status == http.StatusTooManyRequests, e.Status == http.StatusServiceUnavailable:
+		code = "pair_busy"
+	}
+	return &setup.Coded{Code: code, Detail: e.Error()}
 }
 
 func (m *machine) Enroll(ctx context.Context, server, code, name string) error {

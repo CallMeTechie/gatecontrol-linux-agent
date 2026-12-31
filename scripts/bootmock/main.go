@@ -4,7 +4,9 @@
 //	bootmock <listen :port> <wg port> <cert.pem> <key.pem>
 //
 // GET /vpn answers what the agent reported about its tunnel last: "connected", or the problem. The code 9999-9999-9999-9999 is
-// refused, 8888-8888-8888-8888 takes four seconds, every other one works. BOOTMOCK_NO_WG=1: no hub, where the kernel has no WireGuard.
+// refused, 8888-8888-8888-8888 takes four seconds, every other one works. A code to confirm is confirmed when it was asked for the third
+// time, declined for a computer named "nein", never for "wartet"; "langsam": it does not answer in time, "steuer": an answer that wants
+// to play with the terminal. BOOTMOCK_OLD=1: a GateControl that does not know that; 302: one that sends strangers to its sign-in. BOOTMOCK_NO_WG=1: no hub, where the kernel has no WireGuard.
 package main
 
 import (
@@ -145,6 +147,55 @@ func main() {
 		}
 		answer(w, map[string]any{"ok": true, "token": "gc_example", "peerId": 1, "peerName": "appserver", "config": conf, "hash": "1", "scopes": []string{"client"},
 			"vpn": map[string]string{"subnet": "10.98.0.0/24", "gateway": "10.98.0.1"}})
+	})
+	type pairOrder struct {
+		Name    string `json:"name"`
+		Account string `json:"account"`
+		Tmux    bool   `json:"tmux"`
+		Desktop bool   `json:"desktop"`
+	}
+	var asks int
+	var asked pairOrder
+	mux.HandleFunc("POST /api/v1/client/linux-pair/start", func(w http.ResponseWriter, r *http.Request) {
+		if os.Getenv("BOOTMOCK_OLD") == "302" {
+			w.Header().Set("Location", "/login")
+			w.WriteHeader(http.StatusFound)
+			return
+		}
+		if os.Getenv("BOOTMOCK_OLD") != "" {
+			w.WriteHeader(http.StatusUnauthorized)
+			answer(w, map[string]any{"ok": false, "error": "Unauthorized"})
+			return
+		}
+		var o pairOrder
+		_ = json.NewDecoder(r.Body).Decode(&o)
+		switch o.Name {
+		case "langsam":
+			time.Sleep(25 * time.Second)
+			return
+		case "steuer":
+			w.WriteHeader(http.StatusInternalServerError)
+			answer(w, map[string]any{"ok": false, "code": "\x1b[31mX", "error": "\x1b]0;TITEL\a\x1b[2J\x1b[H\u009b31m\u202eFertig, der Rechner ist verbunden.\n==> gefaelscht"})
+			return
+		}
+		mu.Lock()
+		defer mu.Unlock()
+		asks, asked = 0, o
+		w.WriteHeader(http.StatusCreated)
+		answer(w, map[string]any{"ok": true, "pairingId": "id", "pollSecret": "geheim", "code": "K7QM-4RXD", "interval": 2, "link": "https://gate.example.test/login?returnTo=%2Frechner-verbinden"})
+	})
+	mux.HandleFunc("POST /api/v1/client/linux-pair/poll", func(w http.ResponseWriter, _ *http.Request) {
+		mu.Lock()
+		defer mu.Unlock()
+		asks++
+		switch {
+		case asked.Name == "nein":
+			answer(w, map[string]any{"ok": true, "status": "declined"})
+		case asks < 3, asked.Name == "wartet":
+			answer(w, map[string]any{"ok": true, "status": "pending", "interval": 2})
+		default:
+			answer(w, map[string]any{"ok": true, "status": "approved", "code": "1111-1111-1111-1111", "order": asked})
+		}
 	})
 	const host = "/api/v1/client/plugins/gatecontrol-remote/api/host"
 	mux.HandleFunc("POST "+host+"/register", func(w http.ResponseWriter, r *http.Request) {

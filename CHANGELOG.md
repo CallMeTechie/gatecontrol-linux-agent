@@ -4,6 +4,20 @@ Releases entstehen automatisch beim Merge auf `main` (`.github/workflows/release
 `[Unreleased]` wird dabei zur Version. · Releases are made automatically on a merge to `main`; the
 `[Unreleased]` section then becomes the version.
 
+## [Unreleased]
+
+* **Am Handy bestätigen statt abtippen.** Die Einrichtungsseite zeigt jetzt einen Code und einen QR-Code. Du bestätigst in GateControl, dort
+  stehen Name, Konto und Desktop. Der Einrichtungscode geht weiterhin. Braucht ein GateControl mit „Rechner verbinden“; bei einem älteren
+  bleibt alles, wie es war.
+* **Einrichten ohne Bildschirm:** `sudo gatecontrol-agent setup <server>` zeigt Code und QR-Code in der Konsole.
+* **Einrichtungsseite im Heimnetz**, nur auf Wunsch (Taste 2 oder `--lan`): mit PIN, für 30 Minuten, nie auf Rechnern mit öffentlicher
+  Adresse. Ein Einrichtungscode lässt sich dort nicht eingeben, die Adresse von GateControl nicht ändern.
+* Die Befehle geben keine Steuerzeichen mehr aus, die ein Server oder ein Name enthält. Das Paket enthält die Lizenztexte aller
+  eingebauten Teile.
+* Ein Name, den GateControl ablehnen würde, fällt schon im ersten Schritt auf.
+* · Confirm with the phone instead of typing a code in, set-up in the console without a screen, and the set-up page in the home network
+  on request, with a PIN. No command prints control characters of a server any more.
+
 ## [1.4.0] — 2026-12-31
 
 * **Claude Code verbinden.** Claude Code auf diesem Rechner kann über den Agenten in GateControl nachsehen, wenn du es dort erlaubst

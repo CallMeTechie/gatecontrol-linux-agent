@@ -37,6 +37,8 @@ type Error struct {
 	Status int
 	Code   string
 	Text   string
+	// Field: which entry was refused
+	Field string
 	// RetryAfter: how long the server wants to be left alone (429), 0 when it did not say
 	RetryAfter time.Duration
 }
@@ -101,6 +103,15 @@ func (c *Client) headers(h http.Header) {
 	}
 }
 
+// OneLine: words of a server go into one line of ours, whatever is in them.
+func OneLine(s string) string {
+	s = strings.Join(strings.Fields(s), " ")
+	if r := []rune(s); len(r) > 300 {
+		s = string(r[:300]) + "…"
+	}
+	return s
+}
+
 // Do sends a JSON request and decodes a JSON answer into out (may be nil).
 func (c *Client) Do(ctx context.Context, method, path string, body, out any) error {
 	var rd io.Reader
@@ -133,6 +144,7 @@ func (c *Client) Do(ctx context.Context, method, path string, body, out any) err
 		OK    *bool  `json:"ok"`
 		Code  string `json:"code"`
 		Error string `json:"error"`
+		Field string `json:"field"`
 	}
 	_ = json.Unmarshal(raw, &env)
 	if res.StatusCode >= 300 || (env.OK != nil && !*env.OK) {
@@ -140,18 +152,20 @@ func (c *Client) Do(ctx context.Context, method, path string, body, out any) err
 		if code == "" {
 			code = env.Error
 		}
-		if code == "" || strings.Contains(code, " ") {
+		if code == "" || strings.Trim(code, "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_-.:") != "" {
 			code = fmt.Sprintf("http_%d", res.StatusCode)
 		}
-		return &Error{Status: res.StatusCode, Code: code, Text: env.Error, RetryAfter: retryAfter(res.Header)}
+		return &Error{Status: res.StatusCode, Code: code, Text: OneLine(env.Error), Field: env.Field, RetryAfter: retryAfter(res.Header)}
 	}
 	if out != nil {
 		if err := json.Unmarshal(raw, out); err != nil {
-			return fmt.Errorf("api: unexpected answer from %s: %w", path, err)
+			return fmt.Errorf("%w from %s: %w", errUnexpected, path, err)
 		}
 	}
 	return nil
 }
+
+var errUnexpected = errors.New("api: unexpected answer")
 
 // EnrollRequest is the body of POST /api/v1/client/enroll.
 type EnrollRequest struct {
