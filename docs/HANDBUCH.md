@@ -34,9 +34,48 @@ Eine bestimmte Version: auf der Release-Seite die Datei mit Versionsnummer nehme
 Das Paket legt den Benutzer `gatecontrol` an, die Verzeichnisse `/etc/gatecontrol-agent` und
 `/var/lib/gatecontrol-agent`, den Dienst `gatecontrol-agent.service` (er startet erst nach der Einrichtung) und den
 kleinen Root-Helfer `gatecontrol-agent-ssh.path` (schreibt die SSH-Zeile, siehe Abschnitt 3).
+Einen SSH-Server bringt das Paket nicht mit. Die Einrichtungsseite installiert ihn bei Bedarf, nur mit Schlüsseln. Für `share ssh` von
+Hand brauchst du `openssh-server` (Arch: `openssh`).
+
+**Update von 1.2.0 oder älter:** Diese Versionen brachten `openssh-server` mit. Damit `apt autoremove` oder `dnf autoremove` ihn nicht
+entfernt, vermerkt der Agent einen vorhandenen SSH-Server nach dem Update einmal als gewollt (`gatecontrol-agent-keep-ssh.service`, meist
+nach ein bis zwei Minuten, installiert und startet nichts). Nachsehen: `journalctl -u gatecontrol-agent-keep-ssh`. Von Hand:
+`sudo apt-mark manual openssh-server` oder `sudo dnf mark user openssh-server`. Brauchst du ihn nicht, entferne ihn selbst.
+
 Eine eigene apt-Paketquelle folgt (siehe Abschnitt 9).
 
 ## 2. Einrichten
+
+### Im Browser
+
+Auf einem Rechner mit Bildschirm brauchst du keine Konsole: Öffne im Menü **„GateControl einrichten“** und gib das Passwort eines
+Administrators ein. Der Browser öffnet die Einrichtungsseite. (Fehlt der Menüeintrag, fehlt das Programm `pkexec`. Dann hilft
+`sudo gatecontrol-agent setup`, der Befehl zeigt die Adresse für den Browser an.)
+
+1. **Dieser Rechner:** Name, Konto für das Terminal (dein eigenes oder ein neues, `gcwartung`, ohne Administratorrechte; nie root),
+   „Sitzungen laufen weiter“ (tmux) und, wenn es einen Desktop-Server gibt, „Desktop freigeben“.
+2. **Bestätigen:** die Adresse, unter der du GateControl im Browser öffnest, und der Code aus **Fernzugriff › Gerät hinzufügen ›
+   „Linux-Gerät mit Agent“**.
+3. **Prüfen:** Die Seite installiert, was fehlt, löst den Code ein und wartet auf das VPN. Hakt es, steht da, woran es liegt.
+   „Angaben kopieren“ nimmt die Einzelheiten mit, ohne Code und Schlüssel.
+4. **Fertig:** weiter in GateControl. Ob Berechtigte ohne Code verbinden dürfen, hast du dort beim Erzeugen des Codes gewählt.
+
+Die Seite öffnet sich nie von selbst und ist nur auf diesem Rechner erreichbar (`127.0.0.1`, jedes Mal ein anderer Port), nur für
+das Konto, das sie geöffnet hat, und nur in einem Browser. Sie schließt sich danach, spätestens nach 30 Minuten oder mit einem
+Neustart. Wird sie nach dem Einlösen des Codes unterbrochen (Neustart, Stromausfall), öffne sie einfach noch einmal: Sie macht dort
+weiter, ein neuer Code ist nicht nötig. Den Dienst verändert sie nicht. Lief bisher kein SSH, geht es nur mit Schlüsseln an; lassen seine Einstellungen Passwörter
+zu, bleibt es aus. Wird der Code nicht angenommen, ist SSH danach wieder aus.
+
+Gut zu wissen:
+
+* Der Link ist an dein Konto gebunden, nicht an den Browser. Programme, die unter **deinem** Konto laufen, könnten ihn vor dir benutzen.
+  Steht im Browser „Diese Seite ist zu“ und war das nicht dein Fenster, verbinde nichts und starte neu. Das andere Fenster ist dann zu.
+* Wer sich direkt als root anmeldet, ist dem Agent manchmal nicht bekannt. Dann gilt der Link für jedes Konto des Rechners. Die Konsole
+  und die Seite sagen das. Gib ihn niemandem.
+* SSH, das schon läuft oder mit dem Rechner startet, behält seine Einstellungen. Ist es eingeschaltet, aber gerade angehalten, wird es nur
+  gestartet, wenn es keine Passwörter zulässt. Hat ein Administrator es gesperrt (`systemctl mask`), bleibt es gesperrt.
+
+### In der Konsole
 
 1. Im Portal unter **Meine Geräte › Gerät hinzufügen** einen Code erzeugen (oder vom Admin geben lassen).
    Der Code gilt 10 Minuten und nur einmal.

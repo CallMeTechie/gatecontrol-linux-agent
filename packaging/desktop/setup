@@ -1,0 +1,3 @@
+#!/bin/sh
+# The menu entry "Set up GateControl" comes here through pkexec. The polkit rule names this file and nothing else of the agent.
+exec /usr/bin/gatecontrol-agent setup "$@"

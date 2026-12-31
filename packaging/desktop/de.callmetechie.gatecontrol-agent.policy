@@ -1,0 +1,20 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE policyconfig PUBLIC "-//freedesktop//DTD PolicyKit Policy Configuration 1.0//EN" "http://www.freedesktop.org/standards/PolicyKit/1/policyconfig.dtd">
+<policyconfig>
+  <vendor>CallMeTechie</vendor>
+  <vendor_url>https://github.com/CallMeTechie/gatecontrol-linux-agent</vendor_url>
+  <icon_name>gatecontrol-agent</icon_name>
+  <!-- The password of an administrator every time (never kept), and only for somebody who sits at the computer. -->
+  <action id="de.callmetechie.gatecontrol-agent.setup">
+    <description>Open the set-up page of GateControl</description>
+    <description xml:lang="de">Einrichtungsseite von GateControl öffnen</description>
+    <message>Your password is needed to connect this computer to GateControl</message>
+    <message xml:lang="de">Um diesen Rechner mit GateControl zu verbinden, ist dein Passwort nötig</message>
+    <defaults>
+      <allow_any>no</allow_any>
+      <allow_inactive>no</allow_inactive>
+      <allow_active>auth_admin</allow_active>
+    </defaults>
+    <annotate key="org.freedesktop.policykit.exec.path">/usr/lib/gatecontrol-agent/setup</annotate>
+  </action>
+</policyconfig>

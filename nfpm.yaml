@@ -19,11 +19,14 @@ homepage: https://github.com/CallMeTechie/gatecontrol-linux-agent
 license: LicenseRef-Proprietary
 depends:
   - nftables
+# (not openssh-server: Debian and Fedora switch it on as soon as it is installed, with passwords allowed. The set-up page and
+# GateControl's /agent.sh install it when SSH is wanted, with keys only)
 recommends:
   - tmux
-  - openssh-server
 suggests:
+  - openssh-server
   - wireguard-tools
+  - pkexec
 overrides:
   archlinux:
     depends:
@@ -33,6 +36,7 @@ overrides:
   rpm:
     recommends:
       - tmux
+    suggests:
       - openssh-server
 contents:
   - src: ./dist/stage/gatecontrol-agent
@@ -51,12 +55,32 @@ contents:
     dst: /usr/lib/systemd/system/gatecontrol-agent-ssh.service
     file_info:
       mode: 0644
+  - src: ./packaging/systemd/gatecontrol-agent-keep-ssh.service
+    dst: /usr/lib/systemd/system/gatecontrol-agent-keep-ssh.service
+    file_info:
+      mode: 0644
   - src: ./packaging/sysusers.conf
     dst: /usr/lib/sysusers.d/gatecontrol-agent.conf
     file_info:
       mode: 0644
   - src: ./packaging/tmpfiles.conf
     dst: /usr/lib/tmpfiles.d/gatecontrol-agent.conf
+    file_info:
+      mode: 0644
+  - src: ./packaging/desktop/setup
+    dst: /usr/lib/gatecontrol-agent/setup
+    file_info:
+      mode: 0755
+  - src: ./packaging/desktop/gatecontrol-agent-setup.desktop
+    dst: /usr/share/applications/gatecontrol-agent-setup.desktop
+    file_info:
+      mode: 0644
+  - src: ./packaging/desktop/de.callmetechie.gatecontrol-agent.policy
+    dst: /usr/share/polkit-1/actions/de.callmetechie.gatecontrol-agent.policy
+    file_info:
+      mode: 0644
+  - src: ./internal/setup/web/icon.svg
+    dst: /usr/share/icons/hicolor/scalable/apps/gatecontrol-agent.svg
     file_info:
       mode: 0644
   - src: ./README.md

@@ -64,6 +64,11 @@ jobs:
             NFPM_ARCH=${{ matrix.goarch }} nfpm package -p archlinux -t dist/
             NFPM_ARCH=${{ matrix.goarch }} nfpm package -p rpm -t dist/
           fi
+          if [ "$GOARCH_PKG" = amd64 ]; then # the same with a higher version, for the test of the update
+            mkdir dist-next
+            VERSION=99.0.0 NFPM_ARCH=amd64 nfpm package -p deb -t dist-next/
+            VERSION=99.0.0 NFPM_ARCH=amd64 nfpm package -p rpm -t dist-next/
+          fi
           rm -rf dist/stage
           ls -l dist/
       - name: Check the .deb
@@ -73,6 +78,10 @@ jobs:
           dpkg-deb --contents "$deb" | grep -q './usr/lib/systemd/system/gatecontrol-agent.service'
           dpkg-deb --contents "$deb" | grep -q './usr/lib/systemd/system/gatecontrol-agent-ssh.path'
           dpkg-deb --contents "$deb" | grep -q './usr/lib/systemd/system/gatecontrol-agent-ssh.service'
+          dpkg-deb --contents "$deb" | grep './usr/lib/systemd/system/gatecontrol-agent-keep-ssh.service' >/dev/null
+          for f in usr/lib/gatecontrol-agent/setup usr/share/applications/gatecontrol-agent-setup.desktop usr/share/polkit-1/actions/de.callmetechie.gatecontrol-agent.policy; do
+            dpkg-deb --contents "$deb" | grep "./$f" >/dev/null
+          done
       - uses: actions/upload-artifact@v4
         with:
           name: packages-${{ matrix.goarch }}
@@ -83,6 +92,14 @@ jobs:
           if-no-files-found: error
           retention-days: 14
 
+      - uses: actions/upload-artifact@v4
+        if: matrix.goarch == 'amd64'
+        with:
+          name: packages-next
+          path: dist-next/*
+          if-no-files-found: error
+          retention-days: 3
+
   systemd-unit:
     runs-on: ubuntu-latest
     steps:
@@ -91,11 +108,103 @@ jobs:
         run: |
           sudo install -Dm755 /bin/true /usr/bin/gatecontrol-agent
           systemd-analyze verify packaging/systemd/gatecontrol-agent.service
-          systemd-analyze verify packaging/systemd/gatecontrol-agent-ssh.service packaging/systemd/gatecontrol-agent-ssh.path
-          sudo cp packaging/systemd/gatecontrol-agent.service packaging/systemd/gatecontrol-agent-ssh.service packaging/systemd/gatecontrol-agent-ssh.path /etc/systemd/system/
+          systemd-analyze verify packaging/systemd/gatecontrol-agent-ssh.service packaging/systemd/gatecontrol-agent-ssh.path packaging/systemd/gatecontrol-agent-keep-ssh.service
+          sudo cp packaging/systemd/gatecontrol-agent*.service packaging/systemd/gatecontrol-agent-ssh.path /etc/systemd/system/
           sudo systemctl daemon-reload
           systemd-analyze security gatecontrol-agent.service --no-pager || true
           systemd-analyze security gatecontrol-agent-ssh.service --no-pager || true
+          systemd-analyze security gatecontrol-agent-keep-ssh.service --no-pager || true
+
+  setup-page:
+    name: Set-up page in the browser
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+      - name: Menu entry and polkit rule
+        run: |
+          sudo apt-get update -q && sudo apt-get install -y --no-install-recommends desktop-file-utils libxml2-utils
+          desktop-file-validate packaging/desktop/gatecontrol-agent-setup.desktop
+          xmllint --noout --nonet packaging/desktop/de.callmetechie.gatecontrol-agent.policy
+          shellcheck packaging/desktop/setup test/setup/*.sh
+      - name: Playwright
+        run: |
+          mkdir "$RUNNER_TEMP/pw" && cd "$RUNNER_TEMP/pw"
+          npm install --no-save --no-audit --no-fund playwright@1.63.0
+          npx playwright install --with-deps chromium
+      - name: The page
+        run: |
+          mkdir shots
+          go build -o "$RUNNER_TEMP/setupmock" ./scripts/setupmock
+          NODE_PATH="$RUNNER_TEMP/pw/node_modules" node test/setup/page.js "$RUNNER_TEMP/setupmock" shots
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: setup-page
+          path: shots
+          retention-days: 14
+
+  setup:
+    name: Set-up on ${{ matrix.base }}
+    needs: build
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { base: 'debian:12', package: '*.deb' }
+          - { base: 'debian:13', package: '*.deb' }
+          - { base: 'ubuntu:22.04', package: '*.deb' }
+          - { base: 'ubuntu:24.04', package: '*.deb' }
+          - { base: 'fedora:43', package: '*.rpm' }
+          - { base: 'archlinux:latest', package: '*.pkg.tar.zst' }
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+      - uses: actions/download-artifact@v4
+        with: { name: packages-amd64, path: dist }
+      - run: sudo modprobe wireguard
+      - name: From the installed package to the tunnel, and every way to stop in between
+        env:
+          BASE: ${{ matrix.base }}
+          PACKAGE: ${{ matrix.package }}
+        run: sudo env "PATH=$PATH" test/setup/run.sh "$BASE" dist/$PACKAGE
+
+  update:
+    name: Update from 1.2.0 on ${{ matrix.base }} keeps the SSH server
+    needs: build
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { base: 'debian:12', package: '*.deb', old: gatecontrol-agent_amd64.deb }
+          - { base: 'debian:13', package: '*.deb', old: gatecontrol-agent_amd64.deb }
+          - { base: 'ubuntu:24.04', package: '*.deb', old: gatecontrol-agent_amd64.deb }
+          - { base: 'fedora:43', package: '*.rpm', old: gatecontrol-agent_x86_64.rpm }
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with: { name: packages-next, path: dist }
+      - name: 1.2.0, then this version, then autoremove
+        env:
+          BASE: ${{ matrix.base }}
+          PACKAGE: ${{ matrix.package }}
+          OLD: ${{ matrix.old }}
+        run: |
+          mkdir "$RUNNER_TEMP/old" && cd "$RUNNER_TEMP/old"
+          curl -fsSL --retry 3 -O "https://github.com/CallMeTechie/gatecontrol-linux-agent/releases/download/v1.2.0/$OLD"
+          printf '%s\n' 'b5ec0564b742e6b5a8bd0e9c523d7ae9227f0653989cb6bad361fd334865571d  gatecontrol-agent_amd64.deb' \
+            '9964e282e1d6aaf25e85107680ed4eba361c857d6ebf16d654bfb0ad51e2607e  gatecontrol-agent_x86_64.rpm' | sha256sum -c --ignore-missing
+          cd "$GITHUB_WORKSPACE"
+          sudo test/setup/update.sh "$BASE" dist/$PACKAGE "$RUNNER_TEMP/old/$OLD"
 
   boot:
     name: Tunnel after a restart (systemd, real WireGuard)

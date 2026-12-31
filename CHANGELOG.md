@@ -4,6 +4,31 @@ Releases entstehen automatisch beim Merge auf `main` (`.github/workflows/release
 `[Unreleased]` wird dabei zur Version. · Releases are made automatically on a merge to `main`; the
 `[Unreleased]` section then becomes the version.
 
+## [Unreleased]
+
+* **Einrichtungsseite im Browser.** Nach der Installation des Pakets verbindet der Menüeintrag „GateControl einrichten“ (oder
+  `sudo gatecontrol-agent setup`) den Rechner in vier Schritten: Name und Konto wählen, Adresse und Code aus GateControl eingeben,
+  zusehen, fertig. Fehlende Programme installiert sie selbst. Klappt etwas nicht, steht da, woran es liegt und was hilft.
+* Die Seite öffnet sich nie von selbst, ist nur auf dem Rechner selbst erreichbar, nur für das Konto, das sie geöffnet hat, und
+  schließt sich danach, spätestens nach 30 Minuten. Es kommt kein Dienst dazu.
+* **Code und Zugangsschlüssel gehen nur noch an die eingegebene Adresse.** Bisher folgte der Agent einer Umleitung des Servers, auch zu
+  einer anderen Adresse und ohne https, und schickte beides mit. GateControl selbst leitet diese Aufrufe nie um. Steht vor deinem
+  GateControl eine Umleitung von einer alten Adresse, melde den Rechner mit der neuen an.
+* `enroll` wartet nicht mehr bis zu zwei Minuten, wenn das System seine Netzwerkverbindung noch nicht als fertig meldet (etwa Arch mit
+  zwei Netzwerkdiensten). Der Dienst startet sofort.
+* **Das Paket installiert keinen SSH-Server mehr mit.** Bisher zogen Debian, Ubuntu und Fedora `openssh-server` als Empfehlung nach und
+  schalteten ihn sofort ein, auch für Anmeldungen mit Passwort. Einrichtungsseite und `agent.sh` installieren ihn, wenn er gebraucht
+  wird, nur mit Schlüsseln. Wer `share ssh` von Hand nutzt, installiert ihn vorher selbst. Ein vorhandener bleibt, wie er ist.
+* **Ein vorhandener SSH-Server bleibt auch nach `autoremove`.** Frühere Versionen hatten `openssh-server` als Empfehlung mitgebracht; ohne
+  sie würden `apt autoremove` und `dnf autoremove` ihn entfernen. Nach dem Update vermerkt der Agent ihn deshalb einmal als gewollt
+  (`apt-mark manual`, `dnf mark user`). Er installiert und startet dabei nichts. Läuft gerade eine andere Installation, versucht er es
+  später erneut (`journalctl -u gatecontrol-agent-keep-ssh`).
+* `enroll` schreibt den Zugang zuletzt. Fällt dabei der Strom aus, bleibt keine halbe Anmeldung zurück.
+* · Set-up page in the browser: menu entry “Set up GateControl” or `sudo gatecontrol-agent setup`; only on the computer itself,
+  only for the account that opened it, closed afterwards. The code and the token go only to the address that was entered, redirects are
+  not followed any more. `enroll` writes the token last. The package does not bring an SSH server any more; one that is there is noted
+  as wanted once, so `autoremove` leaves it alone.
+
 ## [1.2.0] — 2026-12-29
 
 * `enroll <server> --code-stdin` liest den Code von der Standardeingabe. So steht er nicht in der Prozessliste.

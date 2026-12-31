@@ -37,6 +37,7 @@ const ServiceAccount = sshkeys.ServiceAccount
 type system interface {
 	ServiceUser() (uid, gid int, ok bool)
 	Systemctl(ctx context.Context, args ...string) error
+	ShuttingDown(ctx context.Context) bool
 	InstallTmux(ctx context.Context) error
 	Hostname() string
 	Detect() *detect.System
@@ -61,6 +62,12 @@ func (hostSystem) Systemctl(ctx context.Context, args ...string) error {
 	cmd := exec.CommandContext(ctx, "systemctl", args...) // #nosec G204 -- fixed program, fixed arguments
 	cmd.Stdout, cmd.Stderr = io.Discard, io.Discard
 	return cmd.Run()
+}
+
+// ShuttingDown: the computer is on its way down, nothing may be started any more.
+func (hostSystem) ShuttingDown(ctx context.Context) bool {
+	out, _ := exec.CommandContext(ctx, "systemctl", "is-system-running").Output()
+	return strings.TrimSpace(string(out)) == "stopping"
 }
 
 func (hostSystem) InstallTmux(ctx context.Context) error {
@@ -235,7 +242,7 @@ func (a *app) enroll(ctx context.Context, args []string) error {
 	res, err := c.Enroll(ectx, code, host)
 	if err != nil {
 		if api.CodeOf(err) == "" {
-			return fail(exitNetwork, a.t("Server nicht erreichbar: ", "Server not reachable: ")+err.Error())
+			return &exitError{exitNetwork, a.t("Server nicht erreichbar: ", "Server not reachable: ") + err.Error(), api.NetworkCode(err)}
 		}
 		return a.explain(err)
 	}
@@ -273,7 +280,8 @@ func (a *app) enroll(ctx context.Context, args []string) error {
 	if err := os.Remove(a.store.P.SSHAccounts()); err != nil && !errors.Is(err, os.ErrNotExist) {
 		return err
 	}
-	if err := a.store.SaveToken(res.Token); err != nil {
+	// the token comes last: with it the computer is signed in, so everything else has to be there (a power failure in between)
+	if err := os.Remove(a.store.P.TokenFile()); err != nil && !errors.Is(err, os.ErrNotExist) {
 		return err
 	}
 	if err := a.store.SaveWG(w); err != nil {
@@ -285,8 +293,12 @@ func (a *app) enroll(ctx context.Context, args []string) error {
 	if err := a.store.SaveAgent(cfg); err != nil {
 		return err
 	}
-	a.chownService(a.store.P.TokenFile(), a.store.P.WGFile(), a.store.P.StateFile())
+	a.chownService(a.store.P.WGFile(), a.store.P.StateFile())
 	a.chgrpService(a.store.P.AgentFile())
+	if err := a.store.SaveToken(res.Token); err != nil {
+		return err
+	}
+	a.chownService(a.store.P.TokenFile())
 	a.line(a.t("Gerätename", "Device name"), host)
 	addr := strings.TrimSuffix(w.Address, "/32")
 	if *mode == config.WGQuick {
@@ -294,9 +306,7 @@ func (a *app) enroll(ctx context.Context, args []string) error {
 			return fail(exitUsage, "WireGuard (wg-quick): "+err.Error())
 		}
 	}
-	if err := a.sys.Systemctl(ctx, "enable", "gatecontrol-agent.service"); err == nil {
-		_ = a.sys.Systemctl(ctx, "restart", "gatecontrol-agent.service")
-	}
+	a.startService(ctx, "restart")
 	a.line("WireGuard", cfg.Interface+" "+addr+"  ("+*mode+")")
 	if k, err := a.sys.Detect().HostKeyOf(); err == nil {
 		a.line(a.t("Host-Schlüssel", "Host key"), k.Alg+" SHA256:"+k.SHA256[:6]+"…  "+a.t("wird gemeldet", "reported"))
@@ -306,6 +316,18 @@ func (a *app) enroll(ctx context.Context, args []string) error {
 	fmt.Fprintln(a.out, a.t("\nWeiter: sudo gatecontrol-agent share ssh --as <konto> --tmux   und/oder   sudo gatecontrol-agent share desktop",
 		"\nNext: sudo gatecontrol-agent share ssh --as <account> --tmux   and/or   sudo gatecontrol-agent share desktop"))
 	return nil
+}
+
+// startService now and with every start of the computer. The unit waits for network-online.target, which is right when the computer
+// starts. Here the network just answered, and that target may take two minutes (systemd-networkd-wait-online next to another
+// network service): the job does not wait for it. That also takes away what keeps a service from starting while the computer
+// shuts down, so this asks.
+func (a *app) startService(ctx context.Context, verb string) {
+	ctx, cancel := context.WithTimeout(ctx, 30*time.Second)
+	defer cancel()
+	if a.sys.Systemctl(ctx, "enable", "gatecontrol-agent.service") == nil && !a.sys.ShuttingDown(ctx) {
+		_ = a.sys.Systemctl(ctx, verb, "--job-mode=ignore-dependencies", "gatecontrol-agent.service")
+	}
 }
 
 func (a *app) writeQuick(ctx context.Context, iface string, w *config.WG) error {

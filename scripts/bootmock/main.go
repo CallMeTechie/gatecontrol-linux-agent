@@ -1,12 +1,15 @@
-// Command bootmock is the other side of test/boot/run.sh: a WireGuard hub in the kernel of this machine and the few
+// Command bootmock is the other side of test/boot/run.sh and test/setup/run.sh: a WireGuard hub in the kernel of this machine and the few
 // addresses of GateControl the agent talks to over HTTPS. Example data only; needs root.
 //
 //	bootmock <listen :port> <wg port> <cert.pem> <key.pem>
 //
-// GET /vpn answers what the agent reported about its tunnel last: "connected", or the problem.
+// GET /vpn answers what the agent reported about its tunnel last: "connected", or the problem. The code 9999-9999-9999-9999 is
+// refused, 8888-8888-8888-8888 takes four seconds, every other one works. BOOTMOCK_NO_WG=1: no hub, where the kernel has no WireGuard.
 package main
 
 import (
+	"crypto/rand"
+	"encoding/base64"
 	"encoding/json"
 	"fmt"
 	"log"
@@ -50,10 +53,29 @@ func hub(port int) (hubKey, client wgtypes.Key) {
 	return hubKey, client
 }
 
+// exampleKey: a public key of nobody.
+func exampleKey() string {
+	b := append([]byte{0, 0, 0, 11}, "ssh-ed25519"...)
+	b = append(b, 0, 0, 0, 32)
+	r := make([]byte, 32)
+	_, err := rand.Read(r)
+	must(err)
+	return "ssh-ed25519 " + base64.StdEncoding.EncodeToString(append(b, r...))
+}
+
 func main() {
 	port, err := strconv.Atoi(os.Args[2])
 	must(err)
-	hubKey, client := hub(port)
+	var hubKey, client wgtypes.Key
+	if os.Getenv("BOOTMOCK_NO_WG") == "" {
+		hubKey, client = hub(port)
+	} else {
+		hubKey, err = wgtypes.GeneratePrivateKey()
+		must(err)
+		client, err = wgtypes.GeneratePrivateKey()
+		must(err)
+	}
+	sshKey := exampleKey()
 	conf := fmt.Sprintf("[Interface]\nPrivateKey = %s\nAddress = 10.98.0.41/32\n\n[Peer]\nPublicKey = %s\nEndpoint = vpn.example.test:%d\nAllowedIPs = 0.0.0.0/0\nPersistentKeepalive = 5\n",
 		client, hubKey.PublicKey(), port)
 	var mu sync.Mutex
@@ -62,8 +84,13 @@ func main() {
 		w.Header().Set("Content-Type", "application/json")
 		_ = json.NewEncoder(w).Encode(v)
 	}
-	report := func(r *http.Request) {
+	// → the ssh part of the answer, when an account is shared
+	report := func(r *http.Request) any {
 		var b struct {
+			SSH struct {
+				Offered bool   `json:"offered"`
+				User    string `json:"user"`
+			} `json:"ssh"`
 			VPN struct {
 				Connected bool   `json:"connected"`
 				Problem   string `json:"problem"`
@@ -87,6 +114,12 @@ func main() {
 		if b.VPN.Connected {
 			last = "connected"
 		}
+		for _, u := range []string{"kim", "gcwartung"} {
+			if b.SSH.Offered && b.SSH.User == u {
+				return map[string]any{"offered": true, "user": u, "publicKey": sshKey, "from": "10.98.0.1", "keys": []string{sshKey}, "keyMode": "core"}
+			}
+		}
+		return nil
 	}
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /vpn", func(w http.ResponseWriter, _ *http.Request) {
@@ -96,18 +129,29 @@ func main() {
 		w.Header().Set("X-Content-Type-Options", "nosniff")
 		_, _ = fmt.Fprintln(w, last)
 	})
-	mux.HandleFunc("POST /api/v1/client/enroll", func(w http.ResponseWriter, _ *http.Request) {
+	mux.HandleFunc("GET /health", func(w http.ResponseWriter, _ *http.Request) { answer(w, map[string]any{"ok": true}) })
+	mux.HandleFunc("POST /api/v1/client/enroll", func(w http.ResponseWriter, r *http.Request) {
+		var b struct {
+			Code string `json:"code"`
+		}
+		_ = json.NewDecoder(r.Body).Decode(&b)
+		if b.Code == "9999-9999-9999-9999" {
+			w.WriteHeader(http.StatusBadRequest)
+			answer(w, map[string]any{"ok": false, "error": "invalid_or_expired"})
+			return
+		}
+		if b.Code == "8888-8888-8888-8888" {
+			time.Sleep(4 * time.Second)
+		}
 		answer(w, map[string]any{"ok": true, "token": "gc_example", "peerId": 1, "peerName": "appserver", "config": conf, "hash": "1", "scopes": []string{"client"},
 			"vpn": map[string]string{"subnet": "10.98.0.0/24", "gateway": "10.98.0.1"}})
 	})
 	const host = "/api/v1/client/plugins/gatecontrol-remote/api/host"
 	mux.HandleFunc("POST "+host+"/register", func(w http.ResponseWriter, r *http.Request) {
-		report(r)
-		answer(w, map[string]any{"ok": true, "host": map[string]any{"deviceId": 100001, "platform": "linux", "shareMode": "code", "allowOpen": true, "state": "ready"}})
+		answer(w, map[string]any{"ok": true, "host": map[string]any{"deviceId": 100001, "platform": "linux", "shareMode": "code", "allowOpen": true, "state": "ready", "ssh": report(r)}})
 	})
 	mux.HandleFunc("POST "+host+"/state", func(w http.ResponseWriter, r *http.Request) {
-		report(r)
-		answer(w, map[string]any{"ok": true, "shareMode": "code", "allowOpen": true, "pending": []string{}})
+		answer(w, map[string]any{"ok": true, "shareMode": "code", "allowOpen": true, "pending": []string{}, "ssh": report(r)})
 	})
 	srv := &http.Server{Addr: os.Args[1], Handler: mux, ReadHeaderTimeout: 10 * time.Second}
 	fmt.Println("ready")

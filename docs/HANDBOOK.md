@@ -34,9 +34,45 @@ Releases are made automatically on every merge to `main` ([RELEASE.md](RELEASE.m
 
 The package creates the account `gatecontrol`, the directories `/etc/gatecontrol-agent` and
 `/var/lib/gatecontrol-agent`, the service `gatecontrol-agent.service` (it starts after the set-up) and the small
-root helper `gatecontrol-agent-ssh.path` (writes the SSH line, see section 3).
+root helper `gatecontrol-agent-ssh.path` (writes the SSH line, see section 3). It does not bring an SSH server. The set-up page installs
+one when it is needed, with keys only. For `share ssh` by hand you need `openssh-server` (Arch: `openssh`).
+
+**Update from 1.2.0 or older:** those versions brought `openssh-server` along. So that `apt autoremove` or `dnf autoremove` does not remove
+it, the agent notes an SSH server that is there once as wanted after the update (`gatecontrol-agent-keep-ssh.service`, mostly after one or
+two minutes; it installs and starts nothing). To look: `journalctl -u gatecontrol-agent-keep-ssh`. By hand:
+`sudo apt-mark manual openssh-server` or `sudo dnf mark user openssh-server`. If you do not need it, remove it yourself.
 
 ## 2. Set up
+
+### In the browser
+
+On a computer with a screen you need no console: open **“Set up GateControl”** in the menu and enter the password of an administrator.
+The browser opens the set-up page. (No such entry: the program `pkexec` is missing. Then `sudo gatecontrol-agent setup` prints the
+address for the browser.)
+
+1. **This computer:** name, account for the terminal (your own or a new one, `gcwartung`, without administrator rights; never root),
+   “Sessions keep running” (tmux) and, when there is a desktop server, “Share the desktop”.
+2. **Confirm:** the address you open GateControl with in the browser, and the code from **Remote access › Add device › “Linux device
+   with agent”**.
+3. **Check:** the page installs what is missing, redeems the code and waits for the VPN. When it gets stuck it says why. “Copy
+   details” takes the particulars along, without code and keys.
+4. **Done:** go on in GateControl. Whether permitted people connect without a code was your choice there when you created the code.
+
+The page never opens by itself. It can be reached only on this computer (`127.0.0.1`, another port every time), only by the account that
+opened it and only in one browser. It closes afterwards, at the latest after 30 minutes or with a restart. When it is cut off after the code was redeemed (a restart, a power failure), just
+open it once more: it goes on there, without a new code. It does not change the service. Where SSH was off it goes on with keys only; when its settings allow passwords it stays off. When the code is refused SSH is
+off again.
+
+Good to know:
+
+* The link belongs to your account, not to the browser. Programs that run under **your** account could use it before you. When the
+  browser says “This page is closed” and it was not your window, connect nothing and start anew. The other window is closed then.
+* Somebody who signs in directly as root is sometimes not known to the agent. Then the link works for every account of the computer; the
+  console and the page say so. Give it to nobody.
+* SSH that runs or starts with the computer keeps its settings. When it is switched on but stopped, it is only started if it takes no
+  passwords. When an administrator locked it (`systemctl mask`), it stays locked.
+
+### In the console
 
 1. In the portal under **My devices › Add device** create a code (or get one from an administrator). It is valid
    for 10 minutes and only once.

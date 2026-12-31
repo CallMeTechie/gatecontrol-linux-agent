@@ -1,5 +1,6 @@
 // Command gatecontrol-agent is the Linux agent of GateControl's "Fernzugriff":
 //
+//	sudo gatecontrol-agent setup
 //	sudo gatecontrol-agent enroll https://gate.example.org 7F3A-91C2-0B5D-E448
 //	sudo gatecontrol-agent share ssh --as pi --tmux
 //	sudo gatecontrol-agent ssh allow <account> | disallow <account> | account create [<account>] [--sudo]
@@ -8,6 +9,7 @@
 //	sudo gatecontrol-agent allow <id> [--view] | deny <id>
 //	sudo gatecontrol-agent unenroll
 //	gatecontrol-agent run          (the systemd service)
+//	gatecontrol-agent keep-ssh     (once: note an SSH server that is there as wanted; gatecontrol-agent-keep-ssh.service)
 //	gatecontrol-agent apply-ssh    (the root helper: gatecontrol-agent-ssh.path → .service)
 package main
 
@@ -25,6 +27,7 @@ import (
 	"github.com/CallMeTechie/gatecontrol-linux-agent/internal/api"
 	"github.com/CallMeTechie/gatecontrol-linux-agent/internal/config"
 	"github.com/CallMeTechie/gatecontrol-linux-agent/internal/ctl"
+	"github.com/CallMeTechie/gatecontrol-linux-agent/internal/prepare"
 	"github.com/CallMeTechie/gatecontrol-linux-agent/internal/version"
 )
 
@@ -39,13 +42,14 @@ const (
 )
 
 type exitError struct {
-	code int
-	msg  string
+	code   int
+	msg    string
+	reason string // code of the server or the service, for the set-up page
 }
 
 func (e *exitError) Error() string { return e.msg }
 
-func fail(code int, msg string) error { return &exitError{code, msg} }
+func fail(code int, msg string) error { return &exitError{code: code, msg: msg} }
 
 // app holds what the commands share (tests replace it).
 type app struct {
@@ -103,6 +107,7 @@ func (a *app) t(de, en string) string {
 func (a *app) usage() string {
 	return a.t(`gatecontrol-agent – GateControl-Fernzugriff für Linux
 
+  sudo gatecontrol-agent setup                        (Einrichtungsseite im Browser dieses Rechners)
   sudo gatecontrol-agent enroll <server> <code> [--name NAME] [--wg netlink|wg-quick]
   sudo gatecontrol-agent enroll <server> --code-stdin (Code von der Standardeingabe, nicht in der Prozessliste)
   sudo gatecontrol-agent share ssh --as KONTO [--tmux] [--install-tmux] | share ssh off
@@ -117,6 +122,7 @@ func (a *app) usage() string {
        gatecontrol-agent run | version | apply-ssh   (Dienst, Version, Root-Helfer für SSH)`,
 		`gatecontrol-agent – GateControl remote access for Linux
 
+  sudo gatecontrol-agent setup                        (set-up page in the browser of this computer)
   sudo gatecontrol-agent enroll <server> <code> [--name NAME] [--wg netlink|wg-quick]
   sudo gatecontrol-agent enroll <server> --code-stdin (code from standard input, not in the process list)
   sudo gatecontrol-agent share ssh --as ACCOUNT [--tmux] [--install-tmux] | share ssh off
@@ -139,10 +145,16 @@ func (a *app) main(ctx context.Context, args []string) error {
 	cmd, rest := args[0], args[1:]
 	switch cmd {
 	case "enroll":
+		if a.uid == 0 {
+			a.store.ClearPending() // by hand: the page has nothing to finish any more
+		}
 		return a.enroll(ctx, rest)
 	case "status":
 		return a.status(ctx, rest)
 	case "share":
+		if a.uid == 0 {
+			a.store.ClearPending()
+		}
 		return a.share(ctx, rest)
 	case "confirm":
 		return a.confirm(ctx, rest)
@@ -158,10 +170,18 @@ func (a *app) main(ctx context.Context, args []string) error {
 		return a.ssh(ctx, rest)
 	case "apply-ssh":
 		return a.applySSHHelper(ctx)
+	case "keep-ssh":
+		return a.keepSSH(ctx, prepare.Host())
 	case "wg-sync":
 		return a.wgSync(ctx)
 	case "run":
 		return a.run(ctx)
+	case "setup":
+		return a.setup(ctx, rest)
+	case "setup-helper":
+		return a.setupHelper(ctx, rest)
+	case "setup-web":
+		return a.setupWeb(ctx)
 	case "version", "--version", "-v":
 		fmt.Fprintln(a.out, "gatecontrol-agent", version.Version)
 		return nil
@@ -246,11 +266,11 @@ func (a *app) explain(err error) error {
 		case "not_root":
 			c = exitUsage
 		}
-		return fail(c, a.t(t[0], t[1])+" ("+code+")")
+		return &exitError{c, a.t(t[0], t[1]) + " (" + code + ")", code}
 	}
 	var e *api.Error
 	if errors.As(err, &e) {
-		return fail(exitRejected, a.t("Vom Server abgelehnt: ", "Refused by the server: ")+e.Error())
+		return &exitError{exitRejected, a.t("Vom Server abgelehnt: ", "Refused by the server: ") + e.Error(), code}
 	}
 	return fail(exitRejected, err.Error())
 }

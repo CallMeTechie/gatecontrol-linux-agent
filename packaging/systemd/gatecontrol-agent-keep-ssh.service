@@ -1,0 +1,43 @@
+[Unit]
+Description=GateControl agent: note an SSH server that is there as wanted (once)
+Documentation=https://github.com/CallMeTechie/gatecontrol-linux-agent/blob/main/docs/HANDBUCH.md
+After=local-fs.target
+# the mark that it was done
+ConditionPathExists=!/etc/gatecontrol-agent/ssh-kept
+
+[Service]
+# Up to 1.2.0 the package brought openssh-server along; without this "autoremove" would take away one that is in use. Asks and
+# tells apt-mark or dnf mark, installs and starts nothing, ends then and does not come back.
+Type=exec
+ExecStart=/usr/bin/gatecontrol-agent keep-ssh
+TimeoutStopSec=30s
+# root, but only what writing the lists of the package manager needs, and no network
+CapabilityBoundingSet=CAP_CHOWN CAP_DAC_OVERRIDE CAP_FOWNER
+NoNewPrivileges=yes
+UMask=0022
+ProtectSystem=strict
+ReadWritePaths=/etc/gatecontrol-agent /var /run -/usr/lib/sysimage
+ProtectHome=yes
+PrivateNetwork=yes
+RestrictAddressFamilies=AF_UNIX
+PrivateTmp=yes
+PrivateDevices=yes
+ProtectKernelModules=yes
+ProtectKernelTunables=yes
+ProtectKernelLogs=yes
+ProtectControlGroups=yes
+ProtectClock=yes
+ProtectHostname=yes
+LockPersonality=yes
+RestrictRealtime=yes
+RestrictSUIDSGID=yes
+RestrictNamespaces=yes
+SystemCallArchitectures=native
+SystemCallFilter=@system-service
+SystemCallFilter=~@resources @mount @swap @reboot @module @raw-io @clock @debug @cpu-emulation @obsolete
+# (a package manager that tries something else is told no, not killed)
+SystemCallErrorNumber=EPERM
+Environment=GATECONTROL_AGENT_LOG=info HOME=/root
+
+[Install]
+WantedBy=multi-user.target
