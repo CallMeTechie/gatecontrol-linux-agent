@@ -444,6 +444,18 @@ func TestGivingUp(t *testing.T) {
 	}
 }
 
+// Whoever has the answer may use its number again at once.
+func TestTheSameNumberAgain(t *testing.T) {
+	g := newGate(t)
+	c := start(t, serve(t, g.hub("example.com"), 1000))
+	for i := 0; i < 300; i++ {
+		c.say(`{"jsonrpc":"2.0","id":1,"method":"tools/list"}`)
+		if m := c.hear(); m["result"] == nil {
+			t.Fatalf("%d: %v", i, m)
+		}
+	}
+}
+
 func TestBadInput(t *testing.T) {
 	g := newGate(t)
 	c := start(t, serve(t, g.hub("example.com"), 1000))

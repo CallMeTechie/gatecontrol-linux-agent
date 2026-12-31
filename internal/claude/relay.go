@@ -37,6 +37,13 @@ type message struct {
 	Params json.RawMessage `json:"params"`
 }
 
+// running is a request under way. done frees its id and its place: before the answer goes out, because whoever reads the
+// answer may use the id again at once.
+type running struct {
+	cancel context.CancelFunc
+	done   func()
+}
+
 // relay is one Claude Code.
 type relay struct {
 	hub     *Hub
@@ -47,14 +54,14 @@ type relay struct {
 	w   io.Writer
 
 	mu       sync.Mutex
-	open     map[string]context.CancelFunc // the requests under way, by id
-	protocol string                        // what `initialize` agreed on (older clients)
+	open     map[string]*running // the requests under way, by id
+	protocol string              // what `initialize` agreed on (older clients)
 	slots    chan struct{}
 	wg       sync.WaitGroup
 }
 
 func newRelay(h *Hub, account, lang string, w io.Writer) *relay {
-	return &relay{hub: h, account: account, lang: lang, w: w, open: map[string]context.CancelFunc{}, slots: make(chan struct{}, atOnce)}
+	return &relay{hub: h, account: account, lang: lang, w: w, open: map[string]*running{}, slots: make(chan struct{}, atOnce)}
 }
 
 // run carries messages until the input ends; what is still under way is given up then.
@@ -129,19 +136,23 @@ func (r *relay) take(ctx context.Context, line []byte) {
 		r.fail(m.ID, codeInvalid, "this id is in use", "")
 		return
 	}
-	r.open[id] = cancel
+	run := &running{cancel: cancel}
+	run.done = sync.OnceFunc(func() {
+		r.mu.Lock()
+		delete(r.open, id)
+		r.mu.Unlock()
+		<-r.slots
+	})
+	r.open[id] = run
 	r.mu.Unlock()
 	r.wg.Add(1)
 	go func() {
 		defer func() {
-			r.mu.Lock()
-			delete(r.open, id)
-			r.mu.Unlock()
+			run.done()
 			cancel()
-			<-r.slots
 			r.wg.Done()
 		}()
-		r.request(c, m, line)
+		r.request(c, m, line, run.done)
 	}()
 }
 
@@ -153,8 +164,8 @@ func (r *relay) notify(ctx context.Context, m message, line []byte) {
 		}
 		if json.Unmarshal(m.Params, &p) == nil {
 			r.mu.Lock()
-			if cancel := r.open[string(p.RequestID)]; cancel != nil {
-				cancel()
+			if run := r.open[string(p.RequestID)]; run != nil {
+				run.cancel()
 			}
 			r.mu.Unlock()
 		}
@@ -176,20 +187,22 @@ func (r *relay) notify(ctx context.Context, m message, line []byte) {
 	}()
 }
 
-func (r *relay) request(ctx context.Context, m message, line []byte) {
+func (r *relay) request(ctx context.Context, m message, line []byte, done func()) {
 	res, err := r.send(ctx, m, line)
 	if err != nil {
 		if errors.Is(ctx.Err(), context.Canceled) {
 			return // nobody waits for it any more
 		}
 		reason, text := r.explain(err)
+		done()
 		r.fail(m.ID, codeAgent, text, reason)
 		return
 	}
 	defer func() { _ = res.Body.Close() }()
 	if strings.HasPrefix(res.Header.Get("Content-Type"), "text/event-stream") {
-		if !r.events(res.Body, m) && !errors.Is(ctx.Err(), context.Canceled) {
+		if !r.events(res.Body, m, done) && !errors.Is(ctx.Err(), context.Canceled) {
 			reason, text := r.explain(errCut)
+			done()
 			r.fail(m.ID, codeAgent, text, reason)
 		}
 		return
@@ -198,14 +211,15 @@ func (r *relay) request(ctx context.Context, m message, line []byte) {
 	if errors.Is(ctx.Err(), context.Canceled) {
 		return
 	}
-	if err != nil || len(body) > maxAnswer || !r.answer(body, m) {
+	if err != nil || len(body) > maxAnswer || !r.answer(body, m, done) {
 		reason, text := r.explain(&api.Error{Status: res.StatusCode, Code: fmt.Sprintf("http_%d", res.StatusCode)})
+		done()
 		r.fail(m.ID, codeAgent, text, reason)
 	}
 }
 
 // answer passes a JSON-RPC message on when it is the one for m.
-func (r *relay) answer(body []byte, m message) bool {
+func (r *relay) answer(body []byte, m message, done func()) bool {
 	var a struct {
 		JSONRPC string          `json:"jsonrpc"`
 		ID      json.RawMessage `json:"id"`
@@ -224,6 +238,7 @@ func (r *relay) answer(body []byte, m message) bool {
 			r.mu.Unlock()
 		}
 	}
+	done()
 	r.write(body)
 	return true
 }
@@ -234,7 +249,7 @@ func sameID(a, b json.RawMessage) bool {
 }
 
 // events passes on what a stream says, until the answer to m came. → did it?
-func (r *relay) events(body io.Reader, m message) bool {
+func (r *relay) events(body io.Reader, m message, done func()) bool {
 	in := bufio.NewReaderSize(body, 64<<10)
 	var data []byte
 	for {
@@ -253,7 +268,7 @@ func (r *relay) events(body io.Reader, m message) bool {
 				return false
 			}
 		case len(line) == 0 && len(data) > 0:
-			if r.answer(data, m) {
+			if r.answer(data, m, done) {
 				return true
 			}
 			var n message // progress on the way
