@@ -68,7 +68,8 @@ docker run -d --name "$box" --hostname appserver --privileged --cgroupns=private
 until_ok 90 'the computer runs' booted
 in_box sh /prepare.sh package >"$work/out" 2>&1 || fail 'the package does not install'
 gate="gate.example.test:$port"
-address=$(sh_box "hostname -i | cut -d' ' -f1")
+address=$(docker inspect -f '{{range .NetworkSettings.Networks}}{{.IPAddress}}{{end}}' "$box") # (Arch and Fedora have no hostname command)
+[ -n "$address" ] || fail 'the container has no address'
 
 # console <seconds> <second:key,…> <arguments …>: as kim, through sudo, in a terminal
 console() {
@@ -125,7 +126,9 @@ page_open
 cli KILL; until_ok 25 'the console is killed: the page closes' page_closed
 nothing_left killed
 page_open
-[ "$(sh_box 'ss -Htln' | awk '/:8765 / { print $4 }')" = "$address:8765" ] || fail 'it listens elsewhere'
+# every open port of ours, whatever the address: just this one
+ours=$(sh_box 'ss -Htlnp' | awk '/"gatecontrol-/ { print $4 }')
+[ "$ours" = "$address:8765" ] || { sh_box 'ss -Htlnp'; fail "it listens elsewhere: $ours"; }
 [ "$(curl -s --noproxy '*' -o /dev/null -w '%{http_code}' "http://$address:8765/")" = 200 ] || fail 'a neighbour does not reach the page'
 [ "$(curl -s --noproxy '*' -o /dev/null -w '%{http_code}' -H 'Host: evil.example.net:8765' "http://$address:8765/")" = 421 ] || fail 'another name works'
 [ "$(curl -s --noproxy '*' -o /dev/null -w '%{http_code}' -H 'X-GateControl-Setup: x' "http://$address:8765/api/info")" = 401 ] || fail 'without the PIN'

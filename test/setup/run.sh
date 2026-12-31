@@ -128,7 +128,8 @@ grep -q '^CapEff:[[:space:]]*0*$' "$work/out" && grep -q '^CapBnd:[[:space:]]*0*
 ! page gast get / || fail 'another account of this computer reaches the page'
 page kim get / && has '<title>GateControl</title>'
 page kim get /api/state && has '"closed"'
-address=$(sh_box "hostname -i | cut -d' ' -f1")
+address=$(docker inspect -f '{{range .NetworkSettings.Networks}}{{.IPAddress}}{{end}}' "$box") # (Arch and Fedora have no hostname command)
+[ -n "$address" ] || fail 'the container has no address'
 ! in_box curl -sS -m 3 "http://$address:${url##*:}/" >/dev/null 2>&1 || fail 'the page answers on the network'
 page kim open "$key" && has '"ok":true'
 page kim get /api/info && has '{"name":"kim","kind":"own","admin":true},{"name":"gcwartung","kind":"new","admin":false}'
