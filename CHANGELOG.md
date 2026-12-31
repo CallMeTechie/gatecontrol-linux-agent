@@ -4,7 +4,7 @@ Releases entstehen automatisch beim Merge auf `main` (`.github/workflows/release
 `[Unreleased]` wird dabei zur Version. · Releases are made automatically on a merge to `main`; the
 `[Unreleased]` section then becomes the version.
 
-## [Unreleased]
+## [1.4.0] — 2026-12-31
 
 * **Claude Code verbinden.** Claude Code auf diesem Rechner kann über den Agenten in GateControl nachsehen, wenn du es dort erlaubst
   (`gatecontrol-agent mcp`, Handbuch Abschnitt 11). Es braucht dafür keinen Schlüssel und kein root, und es geht nur über das VPN.
