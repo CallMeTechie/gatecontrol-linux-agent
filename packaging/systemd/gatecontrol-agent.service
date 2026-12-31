@@ -10,6 +10,12 @@ Type=simple
 ExecStart=/usr/bin/gatecontrol-agent run
 Restart=on-failure
 RestartSec=5s
+# No picture of the memory on disk: it holds the token of this computer.
+LimitCORE=0
+# Far above what the service can need even when every account uses Claude Code as much as it may (about 250 MB); the
+# soft limit makes Go tidy up earlier.
+MemoryMax=640M
+Environment=GOMEMLIMIT=400MiB
 User=gatecontrol
 Group=gatecontrol
 # WireGuard (netlink) and nftables need CAP_NET_ADMIN — nothing else.

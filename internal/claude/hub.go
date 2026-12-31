@@ -18,6 +18,10 @@ const (
 	mcpPath   = "/mcp"
 	// a key lasts 15 minutes; counted from here on, so the clock of this computer may be wrong
 	keepKey = 13 * time.Minute
+	// a „no“ is kept for a moment: the server counts the questions of the whole computer, and one account must not use up
+	// those of the others. Switching the access on still works almost at once.
+	keepNo  = 10 * time.Second
+	maxWait = 5 * time.Minute
 )
 
 // Hub is GateControl as seen from the VPN.
@@ -28,12 +32,19 @@ type Hub struct {
 
 	mu   sync.Mutex
 	keys map[string]*key
+	// the server asked for a pause (429): it holds for every account that needs a new key
+	busy      error
+	busyUntil time.Time
+
+	now func() time.Time
 }
 
 type key struct {
-	mu    sync.Mutex // one at a time asks for it
-	value string
-	until time.Time
+	mu      sync.Mutex // one at a time asks for it
+	value   string
+	until   time.Time
+	no      error // what the server said last, until noUntil
+	noUntil time.Time
 }
 
 // NewHub: server is the address with the name of GateControl, hub its address in the VPN. The certificate has to be for the
@@ -67,33 +78,75 @@ func NewHub(server, hub, token, fingerprint string) (*Hub, error) {
 	c := api.New(server, token, fingerprint)
 	stay := c.HTTP.CheckRedirect
 	c.HTTP = &http.Client{Timeout: 20 * time.Second, Transport: tr, CheckRedirect: stay}
-	return &Hub{api: c, server: c.Server, stream: &http.Client{Transport: tr, CheckRedirect: stay}, keys: map[string]*key{}}, nil
+	return &Hub{api: c, server: c.Server, stream: &http.Client{Transport: tr, CheckRedirect: stay}, keys: map[string]*key{}, now: time.Now}, nil
 }
 
-// key for an account; not `old`, which the server did not take.
-func (h *Hub) key(ctx context.Context, account, old string) (string, error) {
+func (h *Hub) of(account string) *key {
 	h.mu.Lock()
+	defer h.mu.Unlock()
 	k := h.keys[account]
 	if k == nil {
 		k = &key{}
 		h.keys[account] = k
 	}
-	h.mu.Unlock()
+	return k
+}
+
+// refuse: the server did not take this fresh key either.
+func (h *Hub) refuse(account, value string, err error) {
+	k := h.of(account)
 	k.mu.Lock()
 	defer k.mu.Unlock()
-	if k.value != "" && k.value != old && time.Now().Before(k.until) {
+	if k.value == value {
+		k.value, k.no, k.noUntil = "", err, h.now().Add(keepNo)
+	}
+}
+
+// remember what the server said to the question for a key, when it was an answer.
+func (h *Hub) remember(k *key, err error) {
+	var e *api.Error
+	if !errors.As(err, &e) {
+		return
+	}
+	switch {
+	case e.Status == http.StatusTooManyRequests:
+		wait := min(max(e.RetryAfter, keepNo), maxWait)
+		h.mu.Lock()
+		h.busy, h.busyUntil = err, h.now().Add(wait)
+		h.mu.Unlock()
+	case e.Status >= 400 && e.Status < 500:
+		k.no, k.noUntil = err, h.now().Add(keepNo)
+	}
+}
+
+// key for an account; not `old`, which the server did not take.
+func (h *Hub) key(ctx context.Context, account, old string) (string, error) {
+	k := h.of(account)
+	k.mu.Lock()
+	defer k.mu.Unlock()
+	if k.value != "" && k.value != old && h.now().Before(k.until) {
 		return k.value, nil
 	}
 	k.value = ""
+	if h.now().Before(k.noUntil) {
+		return "", k.no
+	}
+	h.mu.Lock()
+	busy, until := h.busy, h.busyUntil
+	h.mu.Unlock()
+	if h.now().Before(until) {
+		return "", busy
+	}
 	var r struct {
 		Token string `json:"token"`
 	}
 	if err := h.api.Do(ctx, http.MethodPost, tokenPath, map[string]string{"account": account}, &r); err != nil {
+		h.remember(k, err)
 		return "", err
 	}
 	if r.Token == "" {
 		return "", errors.New("claude: no key in the answer")
 	}
-	k.value, k.until = r.Token, time.Now().Add(keepKey)
+	k.value, k.until = r.Token, h.now().Add(keepKey)
 	return k.value, nil
 }

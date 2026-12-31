@@ -17,6 +17,7 @@ var texts = map[string][2]string{
 	"not_vpn":          {"Die Anfrage kam nicht über das VPN an. Prüfe die Verbindung: sudo gatecontrol-agent status", "The request did not arrive through the VPN. Check the connection: sudo gatecontrol-agent status"},
 	"invalid":          {"Mit diesem Konto geht es nicht.", "This account cannot be used."},
 	"account":          {"Mit root oder dem Konto eines Dienstes geht es nicht. Starte Claude Code mit deinem eigenen Konto.", "Not with root or the account of a service. Start Claude Code with your own account."},
+	"unknown_account":  {"Dieses Konto steht nicht in /etc/passwd, vermutlich kommt es aus einem Verzeichnis (LDAP, sssd) oder von systemd-homed. Damit geht es noch nicht. Nimm ein lokales Konto.", "This account is not in /etc/passwd, it probably comes from a directory (LDAP, sssd) or systemd-homed. That does not work yet. Use a local account."},
 	"server_old":       {"Dieses GateControl kennt Claude Code noch nicht. Aktualisiere den Server.", "This GateControl does not know Claude Code yet. Update the server."},
 	"rate_limited":     {"Zu viele Anfragen. Versuche es in ein paar Minuten noch einmal.", "Too many requests. Try again in a few minutes."},
 	"device":           {"GateControl nimmt diesen Rechner nicht an. Melde ihn neu an: sudo gatecontrol-agent enroll", "GateControl does not accept this computer. Enroll it again: sudo gatecontrol-agent enroll"},
@@ -48,6 +49,8 @@ func reasonOf(err error) string {
 	switch {
 	case errors.Is(err, errCut):
 		return "cut"
+	case errors.Is(err, errBroken):
+		return "failed"
 	case !errors.As(err, &e):
 		switch api.NetworkCode(err) {
 		case "cert", "cert_time":

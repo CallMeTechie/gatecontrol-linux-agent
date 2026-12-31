@@ -17,6 +17,8 @@ import (
 	"path/filepath"
 	"strings"
 	"sync"
+	"sync/atomic"
+	"syscall"
 	"testing"
 	"time"
 )
@@ -28,7 +30,9 @@ type gate struct {
 	t      *testing.T
 	srv    *httptest.Server
 	mcp    http.HandlerFunc
-	refuse string // code of the token endpoint
+	refuse string       // code of the token endpoint
+	pause  string       // Retry-After of a 429 there
+	ahead  atomic.Int64 // how far the clock of the hub is ahead
 
 	mu     sync.Mutex
 	tokens int
@@ -48,6 +52,11 @@ func newGate(t *testing.T) *gate {
 		case tokenPath:
 			if r.Header.Get("X-API-Token") != "gc_device" || r.Header.Get("X-Client-Features") != "mcp" {
 				t.Errorf("token asked without the device: %v", r.Header)
+			}
+			if g.pause != "" {
+				w.Header().Set("Retry-After", g.pause)
+				w.WriteHeader(http.StatusTooManyRequests)
+				return
 			}
 			if g.refuse != "" {
 				w.WriteHeader(http.StatusForbidden)
@@ -93,11 +102,14 @@ func (g *gate) hub(name string) *Hub {
 	if err != nil {
 		g.t.Fatal(err)
 	}
+	h.now = func() time.Time { return time.Now().Add(time.Duration(g.ahead.Load())) }
 	pool := x509.NewCertPool()
 	pool.AddCert(g.srv.Certificate())
 	h.stream.Transport.(*http.Transport).TLSClientConfig.RootCAs = pool
 	return h
 }
+
+func (g *gate) later(d time.Duration) { g.ahead.Add(int64(d)) }
 
 func (g *gate) calls(path string) (n int) {
 	g.mu.Lock()
@@ -125,12 +137,16 @@ type claudeCode struct {
 }
 
 func serve(t *testing.T, h *Hub, uid int) string {
+	return serveAs(t, h, func() int { return uid }, slog.New(slog.NewTextHandler(io.Discard, nil)))
+}
+
+func serveAs(t *testing.T, h *Hub, uid func() int, log *slog.Logger) string {
 	dir := t.TempDir()
 	pw := filepath.Join(dir, "passwd")
 	if err := os.WriteFile(pw, []byte(passwd), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	s := &Server{Hub: h, Log: slog.New(slog.NewTextHandler(io.Discard, nil)), who: accounts{passwd: pw, loginDefs: filepath.Join(dir, "none")}, uid: func(*net.UnixConn) (int, error) { return uid, nil }}
+	s := &Server{Hub: h, Log: log, who: accounts{passwd: pw, loginDefs: filepath.Join(dir, "none")}, uid: func(*net.UnixConn) (int, error) { return uid(), nil }}
 	ctx, stop := context.WithCancel(context.Background())
 	done := make(chan error, 1)
 	path := filepath.Join(dir, "claude.sock")
@@ -211,10 +227,15 @@ func TestOnlyPeopleHaveAnAccount(t *testing.T) {
 	dir := t.TempDir()
 	a := accounts{passwd: filepath.Join(dir, "passwd"), loginDefs: filepath.Join(dir, "login.defs")}
 	_ = os.WriteFile(a.passwd, []byte(passwd), 0o600)
-	for uid, want := range map[int]string{0: "", 33: "", 999: "", 1000: "demo", 1001: "", 1002: "", 4000: "", 61184: "", 65534: "", -1: ""} {
+	for uid, want := range map[int]string{0: "", 33: "", 999: "", 1000: "demo", 1001: "", 1002: "", 4000: "", 60100: "", 100000: "", 1200000001: "", 61184: "", 65534: "", -1: ""} {
 		got, err := a.name(uid)
 		if got != want || (err == nil) != (want != "") {
 			t.Errorf("%d: %q %v", uid, got, err)
+		}
+	}
+	for uid, want := range map[int]error{0: errNoAccount, 999: errNoAccount, 1001: errNoAccount, 61184: errNoAccount, 65534: errNoAccount, 4000: errUnknown, 60100: errUnknown, 1200000001: errUnknown} {
+		if _, err := a.name(uid); err != want {
+			t.Errorf("%d: %v", uid, err)
 		}
 	}
 	_ = os.WriteFile(a.loginDefs, []byte("# UID_MIN 5\nUID_MIN\t\t 1001\n"), 0o600)
@@ -302,6 +323,7 @@ func TestSaysWhyNot(t *testing.T) {
 	path := serve(t, g.hub("example.com"), 1000)
 	for _, code := range []string{"no_access", "stopped", "license_required", "not_vpn"} {
 		g.refuse = code
+		g.later(keepNo)
 		c := start(t, path)
 		c.say(`{"jsonrpc":"2.0","id":1,"method":"initialize","params":{}}`)
 		m := c.hear()
@@ -313,6 +335,7 @@ func TestSaysWhyNot(t *testing.T) {
 		t.Error("asked without a key")
 	}
 	g.refuse = ""
+	g.later(keepNo)
 	c := start(t, path)
 	for status, reason := range map[int]string{404: "server_old", 429: "rate_limited", 502: "unreachable", 500: "failed"} {
 		g.mcp = func(w http.ResponseWriter, _ *http.Request) {
@@ -484,6 +507,9 @@ func TestWhoMayNot(t *testing.T) {
 			t.Errorf("%d: %v", uid, err)
 		}
 	}
+	if err := Pipe(context.Background(), serve(t, g.hub("example.com"), 4000), "de", strings.NewReader(""), io.Discard); err == nil || err.Error() != texts["unknown_account"][0] {
+		t.Errorf("from a directory: %v", err)
+	}
 	if len(g.seen) != 0 {
 		t.Error("asked for a key")
 	}
@@ -537,5 +563,238 @@ func TestPeer(t *testing.T) {
 	}
 	if uid, err := peerUID(c.(*net.UnixConn)); err != nil || uid != os.Getuid() {
 		t.Errorf("%d %v", uid, err)
+	}
+}
+
+// A1: what is no id never gets as far as being compared, and what breaks takes only its own request with it.
+func TestAnIDIsAStringOrANumber(t *testing.T) {
+	g := newGate(t)
+	c := start(t, serve(t, g.hub("example.com"), 1000))
+	for _, id := range []string{`{"a":1}`, `[1]`, `true`} {
+		c.say(`{"jsonrpc":"2.0","id":` + id + `,"method":"tools/list"}`)
+		if m := c.hear(); m["id"] != nil || m["error"].(map[string]any)["code"] != float64(codeInvalid) {
+			t.Errorf("%s: %v", id, m)
+		}
+		if sameID(json.RawMessage(id), json.RawMessage(id)) {
+			t.Errorf("%s compared", id)
+		}
+	}
+	g.mcp = func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = io.WriteString(w, `{"jsonrpc":"2.0","id":{"a":1},"result":{}}`)
+	}
+	c.say(`{"jsonrpc":"2.0","id":1,"method":"tools/list"}`)
+	if m := c.hear(); reasonIn(m) != "failed" {
+		t.Errorf("an answer with such an id: %v", m)
+	}
+}
+
+func TestWhatBreaksTakesNothingWithIt(t *testing.T) {
+	g := newGate(t)
+	h := g.hub("example.com")
+	real := h.stream.Transport
+	var broken atomic.Bool
+	broken.Store(true)
+	h.stream.Transport = roundTrip(func(r *http.Request) (*http.Response, error) {
+		if broken.Load() {
+			panic("a mistake")
+		}
+		return real.RoundTrip(r)
+	})
+	path := serve(t, h, 1000)
+	c := start(t, path)
+	c.say(`{"jsonrpc":"2.0","method":"notifications/initialized"}`)
+	c.say(`{"jsonrpc":"2.0","id":1,"method":"tools/list"}`)
+	if m := c.hear(); m["id"] != 1.0 || reasonIn(m) != "failed" {
+		t.Fatalf("%v", m)
+	}
+	_ = c.in.Close()
+	<-c.end
+	broken.Store(false)
+	d := start(t, path)
+	d.say(`{"jsonrpc":"2.0","id":1,"method":"tools/list"}`)
+	if m := d.hear(); m["result"] == nil {
+		t.Fatalf("the service is gone: %v", m)
+	}
+}
+
+type roundTrip func(*http.Request) (*http.Response, error)
+
+func (f roundTrip) RoundTrip(r *http.Request) (*http.Response, error) { return f(r) }
+
+// A2: an account without access must not use up the questions of the computer.
+func TestANoIsKeptForAMoment(t *testing.T) {
+	g := newGate(t)
+	g.refuse = "no_access"
+	h := g.hub("example.com")
+	ctx := context.Background()
+	for i := 0; i < 50; i++ {
+		if _, err := h.key(ctx, "demo", ""); reasonOf(err) != "no_access" {
+			t.Fatal(err)
+		}
+	}
+	if n := g.calls(tokenPath); n != 1 {
+		t.Errorf("%d questions", n)
+	}
+	if _, err := h.key(ctx, "other", ""); err == nil || g.calls(tokenPath) != 2 {
+		t.Error("the no is only for the account that got it")
+	}
+	g.refuse = ""
+	g.later(keepNo)
+	if _, err := h.key(ctx, "demo", ""); err != nil {
+		t.Errorf("switched on: %v", err)
+	}
+
+	g.pause = "120"
+	for i := 0; i < 5; i++ {
+		if _, err := h.key(ctx, "third", ""); reasonOf(err) != "rate_limited" {
+			t.Fatal(err)
+		}
+	}
+	if n := g.calls(tokenPath); n != 4 {
+		t.Errorf("asked on during the pause: %d", n)
+	}
+	if _, err := h.key(ctx, "demo", ""); err != nil {
+		t.Errorf("who has a key goes on: %v", err)
+	}
+	g.pause = ""
+	g.later(119 * time.Second)
+	if _, err := h.key(ctx, "third", ""); err == nil {
+		t.Error("before the pause was over")
+	}
+	g.later(2 * time.Second)
+	if _, err := h.key(ctx, "third", ""); err != nil {
+		t.Error(err)
+	}
+}
+
+// A3: numbers without an account take no place from people.
+func TestTheRefusedTakeNoPlaces(t *testing.T) {
+	g := newGate(t)
+	var uid atomic.Int64
+	uid.Store(100000)
+	path := serveAs(t, g.hub("example.com"), func() int { return int(uid.Load()) }, slog.New(slog.NewTextHandler(io.Discard, nil)))
+	for i := 0; i < 3*maxConns; i++ {
+		c, err := net.Dial("unix", path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer func() { _ = c.Close() }()
+	}
+	time.Sleep(100 * time.Millisecond) // all of them were asked who they are
+	uid.Store(1000)
+	c := start(t, path)
+	c.say(`{"jsonrpc":"2.0","id":1,"method":"tools/list"}`)
+	if m := c.hear(); m["result"] == nil {
+		t.Errorf("%v", m)
+	}
+}
+
+// A4: nothing bigger than the limit is kept, and one connection holds one answer.
+func TestBigAnswers(t *testing.T) {
+	g := newGate(t)
+	big := strings.Repeat("a", maxAnswer)
+	for _, stream := range []bool{false, true} {
+		g.mcp = func(w http.ResponseWriter, r *http.Request) {
+			var m message
+			_ = json.NewDecoder(r.Body).Decode(&m)
+			text, before, after := big, "", ""
+			if m.Method == "fits" {
+				text = big[:maxAnswer/2]
+			}
+			w.Header().Set("Content-Type", "application/json")
+			if stream {
+				w.Header().Set("Content-Type", "text/event-stream")
+				before, after = "data: ", "\n\n"
+			}
+			_, _ = fmt.Fprintf(w, `%s{"jsonrpc":"2.0","id":%s,"result":%q}%s`, before, m.ID, text, after)
+		}
+		c := start(t, serve(t, g.hub("example.com"), 1000))
+		c.say(`{"jsonrpc":"2.0","id":1,"method":"too much"}`)
+		if m := c.hear(); m["error"] == nil {
+			t.Errorf("stream %v: passed on", stream)
+		}
+		for i := 0; i < atOnce; i++ {
+			c.say(fmt.Sprintf(`{"jsonrpc":"2.0","id":%d,"method":"fits"}`, i))
+		}
+		for i := 0; i < atOnce; i++ {
+			if m := c.hear(); m["result"] == nil {
+				t.Errorf("stream %v: %.200v", stream, m)
+			}
+		}
+	}
+}
+
+// A6: an error of accept passes.
+func TestAcceptGoesOn(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "s")
+	l, err := net.Listen("unix", path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	f := &faulty{Listener: l}
+	f.left.Store(3)
+	s := &Server{Log: slog.New(slog.NewTextHandler(io.Discard, nil)), uid: func(*net.UnixConn) (int, error) { return 0, nil }, who: hostAccounts}
+	ctx, stop := context.WithCancel(context.Background())
+	done := make(chan error, 1)
+	go func() { done <- s.accept(ctx, f) }()
+	if err := Pipe(ctx, path, "de", strings.NewReader(""), io.Discard); err == nil || err.Error() != texts["account"][0] {
+		t.Errorf("%v", err)
+	}
+	stop()
+	_ = l.Close()
+	if err := <-done; err != nil {
+		t.Error(err)
+	}
+}
+
+type faulty struct {
+	net.Listener
+	left atomic.Int64
+}
+
+func (f *faulty) Accept() (net.Conn, error) {
+	if f.left.Add(-1) >= 0 {
+		return nil, syscall.EMFILE
+	}
+	return f.Listener.Accept()
+}
+
+// A8: connecting again and again does not fill the journal.
+func TestTheLogStaysShort(t *testing.T) {
+	g := newGate(t)
+	var mu sync.Mutex
+	lines := 0
+	path := serveAs(t, g.hub("example.com"), func() int { return 1000 }, slog.New(slog.NewTextHandler(writer(func(b []byte) { mu.Lock(); lines++; mu.Unlock() }), nil)))
+	for i := 0; i < 50; i++ {
+		if err := Pipe(context.Background(), path, "de", strings.NewReader(""), io.Discard); err != nil {
+			time.Sleep(time.Millisecond) // the last one is still leaving
+		}
+	}
+	mu.Lock()
+	defer mu.Unlock()
+	if lines != 1 {
+		t.Errorf("%d lines", lines)
+	}
+}
+
+type writer func([]byte)
+
+func (w writer) Write(b []byte) (int, error) { w(b); return len(b), nil }
+
+// A4, A5: the limits of the service.
+func TestUnit(t *testing.T) {
+	b, err := os.ReadFile("../../packaging/systemd/gatecontrol-agent.service")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, l := range []string{"LimitCORE=0", "MemoryMax=640M", "Environment=GOMEMLIMIT=400MiB"} {
+		if !strings.Contains(string(b), "\n"+l+"\n") {
+			t.Errorf("%s is missing", l)
+		}
+	}
+	// what connections may hold at most: all requests, one answer each twice (read and written), the buffers of the streams
+	if most := maxConns * (atOnce*(maxLine+smallEvent+32<<10) + 2*maxAnswer); most > 300<<20 {
+		t.Errorf("%d MB, too near to the limit", most>>20)
 	}
 }

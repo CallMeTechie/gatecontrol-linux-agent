@@ -9,7 +9,9 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"log/slog"
 	"net/http"
+	"runtime/debug"
 	"strings"
 	"sync"
 	"time"
@@ -20,7 +22,8 @@ import (
 
 const (
 	maxLine     = 256 << 10 // what the server takes
-	maxAnswer   = 8 << 20
+	maxAnswer   = 1 << 20   // the server cuts its answers to 40,000 characters
+	smallEvent  = 64 << 10
 	atOnce      = 16
 	requestTime = 5 * time.Minute // the server lets nothing wait longer than 100 seconds
 	metaVersion = "io.modelcontextprotocol/protocolVersion"
@@ -49,6 +52,7 @@ type relay struct {
 	hub     *Hub
 	account string
 	lang    string
+	log     *slog.Logger
 
 	wmu sync.Mutex
 	w   io.Writer
@@ -57,11 +61,12 @@ type relay struct {
 	open     map[string]*running // the requests under way, by id
 	protocol string              // what `initialize` agreed on (older clients)
 	slots    chan struct{}
+	big      chan struct{} // who holds an answer in memory: one at a time, they go out one after the other anyway
 	wg       sync.WaitGroup
 }
 
-func newRelay(h *Hub, account, lang string, w io.Writer) *relay {
-	return &relay{hub: h, account: account, lang: lang, w: w, open: map[string]*running{}, slots: make(chan struct{}, atOnce)}
+func newRelay(h *Hub, account, lang string, w io.Writer, log *slog.Logger) *relay {
+	return &relay{hub: h, account: account, lang: lang, log: log, w: w, open: map[string]*running{}, slots: make(chan struct{}, atOnce), big: make(chan struct{}, 1)}
 }
 
 // run carries messages until the input ends; what is still under way is given up then.
@@ -85,6 +90,22 @@ func (r *relay) run(ctx context.Context, in *bufio.Reader) {
 }
 
 var errTooLong = errors.New("line too long")
+
+// readEvent: a line of a stream; one that is not small has to ask for its place first.
+func readEvent(in *bufio.Reader, place func() bool) ([]byte, error) {
+	var line []byte
+	for {
+		part, err := in.ReadSlice('\n')
+		line = append(line, part...)
+		if len(line) > maxAnswer || (len(line) > smallEvent && !place()) {
+			return nil, errTooLong
+		}
+		if errors.Is(err, bufio.ErrBufferFull) {
+			continue
+		}
+		return line, err
+	}
+}
 
 // readLine: one line; one that is too long is read to its end and thrown away.
 func readLine(in *bufio.Reader, most int) ([]byte, error) {
@@ -120,6 +141,10 @@ func (r *relay) take(ctx context.Context, line []byte) {
 		r.notify(ctx, m, line)
 		return
 	}
+	if !isID(m.ID) {
+		r.fail(nil, codeInvalid, "the id must be a string or a number", "")
+		return
+	}
 	id := string(m.ID)
 	select {
 	case r.slots <- struct{}{}:
@@ -148,6 +173,11 @@ func (r *relay) take(ctx context.Context, line []byte) {
 	r.wg.Add(1)
 	go func() {
 		defer func() {
+			if caught(r.log, recover()) {
+				run.done()
+				reason, text := r.explain(errBroken)
+				r.fail(m.ID, codeAgent, text, reason)
+			}
 			run.done()
 			cancel()
 			r.wg.Done()
@@ -178,7 +208,7 @@ func (r *relay) notify(ctx context.Context, m message, line []byte) {
 	}
 	r.wg.Add(1)
 	go func() {
-		defer func() { <-r.slots; r.wg.Done() }()
+		defer func() { caught(r.log, recover()); <-r.slots; r.wg.Done() }()
 		c, cancel := context.WithTimeout(ctx, 20*time.Second)
 		defer cancel()
 		if res, err := r.send(c, m, line); err == nil {
@@ -200,13 +230,17 @@ func (r *relay) request(ctx context.Context, m message, line []byte, done func()
 	}
 	defer func() { _ = res.Body.Close() }()
 	if strings.HasPrefix(res.Header.Get("Content-Type"), "text/event-stream") {
-		if !r.events(res.Body, m, done) && !errors.Is(ctx.Err(), context.Canceled) {
+		if !r.events(ctx, res.Body, m, done) && !errors.Is(ctx.Err(), context.Canceled) {
 			reason, text := r.explain(errCut)
 			done()
 			r.fail(m.ID, codeAgent, text, reason)
 		}
 		return
 	}
+	if !r.hold(ctx) {
+		return
+	}
+	defer r.letGo()
 	body, err := io.ReadAll(io.LimitReader(res.Body, maxAnswer+1))
 	if errors.Is(ctx.Err(), context.Canceled) {
 		return
@@ -244,16 +278,68 @@ func (r *relay) answer(body []byte, m message, done func()) bool {
 }
 
 func sameID(a, b json.RawMessage) bool {
+	if !isID(a) || !isID(b) {
+		return false
+	}
 	var x, y any
-	return json.Unmarshal(a, &x) == nil && json.Unmarshal(b, &y) == nil && x != nil && x == y
+	return json.Unmarshal(a, &x) == nil && json.Unmarshal(b, &y) == nil && x == y
+}
+
+// isID: a string or a number, nothing else is an id (and nothing else can be compared).
+func isID(b json.RawMessage) bool {
+	var v any
+	if json.Unmarshal(b, &v) != nil {
+		return false
+	}
+	switch v.(type) {
+	case string, float64:
+		return true
+	}
+	return false
+}
+
+// hold waits for the place of the one big answer of this connection.
+func (r *relay) hold(ctx context.Context) bool {
+	select {
+	case r.big <- struct{}{}:
+		return true
+	case <-ctx.Done():
+		return false
+	}
+}
+
+func (r *relay) letGo() { <-r.big }
+
+// errBroken: a mistake of this program.
+var errBroken = errors.New("broken")
+
+// caught says whether something broke. One connection must never take the rest of the service with it.
+func caught(log *slog.Logger, v any) bool {
+	if v == nil {
+		return false
+	}
+	stack := debug.Stack()
+	log.Error("claude code: a request broke", "stack", string(stack[:min(len(stack), 3000)])) // where, not with what
+	return true
 }
 
 // events passes on what a stream says, until the answer to m came. → did it?
-func (r *relay) events(body io.Reader, m message, done func()) bool {
-	in := bufio.NewReaderSize(body, 64<<10)
+func (r *relay) events(ctx context.Context, body io.Reader, m message, done func()) bool {
+	in := bufio.NewReaderSize(body, 16<<10)
 	var data []byte
+	holds := false
+	defer func() {
+		if holds {
+			r.letGo()
+		}
+	}()
 	for {
-		line, err := readLine(in, maxAnswer)
+		line, err := readEvent(in, func() bool {
+			if !holds {
+				holds = r.hold(ctx)
+			}
+			return holds
+		})
 		if errors.Is(err, errTooLong) {
 			return false
 		}
@@ -264,6 +350,11 @@ func (r *relay) events(body io.Reader, m message, done func()) bool {
 				data = append(data, '\n')
 			}
 			data = append(data, bytes.TrimPrefix(line[5:], []byte(" "))...)
+			if len(data) > smallEvent && !holds {
+				if holds = r.hold(ctx); !holds {
+					return false
+				}
+			}
 			if len(data) > maxAnswer {
 				return false
 			}
@@ -276,6 +367,10 @@ func (r *relay) events(body io.Reader, m message, done func()) bool {
 				r.write(data)
 			}
 			data = nil
+			if holds {
+				r.letGo()
+				holds = false
+			}
 		}
 		if err != nil {
 			return false
@@ -308,8 +403,10 @@ func (r *relay) send(ctx context.Context, m message, line []byte) (*http.Respons
 			return res, nil
 		}
 		_ = res.Body.Close()
-		if old != "" {
-			return nil, &api.Error{Status: res.StatusCode, Code: "not_vpn"} // a fresh key, but not from the address of this computer
+		if old != "" { // a fresh key, but not from the address of this computer
+			err := &api.Error{Status: res.StatusCode, Code: "not_vpn"}
+			r.hub.refuse(r.account, k, err)
+			return nil, err
 		}
 		old = k
 	}

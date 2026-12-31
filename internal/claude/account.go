@@ -18,10 +18,19 @@ import (
 // errNoAccount: root, an account of a service, or none GateControl can name.
 var errNoAccount = errors.New("account")
 
+// errUnknown: perhaps a person, but not in /etc/passwd (LDAP, sssd, systemd-homed).
+var errUnknown = errors.New("unknown account")
+
 var accountRE = regexp.MustCompile(`^[a-z_][a-z0-9_-]{0,31}$`)
 
 // from here on numbers are given out by the system for services of a moment (and nobody)
 const last = 59999
+
+// numbers systemd gives to a service for as long as it runs; nobody follows them
+const (
+	firstService = 61184
+	lastService  = 65535
+)
 
 // accounts is where the names come from (tests replace it).
 type accounts struct{ passwd, loginDefs string }
@@ -30,8 +39,11 @@ var hostAccounts = accounts{passwd: "/etc/passwd", loginDefs: "/etc/login.defs"}
 
 // name of the account of a person with this number.
 func (a accounts) name(uid int) (string, error) {
-	if uid < a.first() || uid > last {
+	if uid < a.first() || (uid >= firstService && uid <= lastService) {
 		return "", errNoAccount
+	}
+	if uid > last {
+		return "", errUnknown
 	}
 	f, err := os.Open(a.passwd)
 	if err != nil {
@@ -53,7 +65,7 @@ func nameOf(passwd io.Reader, uid int) (string, error) {
 		}
 		return w[0], nil
 	}
-	return "", errNoAccount
+	return "", errUnknown
 }
 
 // first number of an account of a person (UID_MIN), never below 1000 whatever the file says.

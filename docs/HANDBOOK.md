@@ -173,9 +173,11 @@ claude mcp add --scope user gatecontrol -- gatecontrol-agent mcp
 Restart Claude Code after that. Claude Code starts `gatecontrol-agent mcp` itself, you do not need it by hand.
 
 - There is no key anywhere. The service gets one for this account, keeps it in memory and does not give it to Claude Code.
-- The agent does not accept `root` and accounts of services.
+- The agent does not accept `root` and accounts of services. Accounts from a directory (LDAP, sssd) and of systemd-homed do not
+  work yet either, only local ones.
 - It works only through the VPN and only with the right certificate of your GateControl.
 - The service has a socket of its own for it, `/run/gatecontrol-agent/claude.sock`. Every account may open it, the kernel says
   which one it is. The socket for codes and shares stays with root and the group `gatecontrol`.
 
-Every program in your account can use this way as well. You can switch it off or stop it in GateControl at any time.
+Every program in your account can use this way as well. That includes a container into which you mount `/run` or the socket and
+which runs under the number of your account: to the agent it is you. Mount either only if you want that. You can switch it off or stop it in GateControl at any time.
