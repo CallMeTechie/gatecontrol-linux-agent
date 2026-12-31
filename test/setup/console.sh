@@ -76,7 +76,9 @@ console() {
   local secs=$1 keys=$2; shift 2
   # (what is missing is installed in between, however long that takes)
   TTY_FROM='installiert, was fehlt' TTY_TO='Rechner ist vorbereitet|✗' python3 -I "$root/test/setup/tty.py" 100 "$secs" "$keys" docker exec -it -u kim -e LANG=de_DE.UTF-8 -e TERM=xterm "$box" \
-    sudo --preserve-env=LANG,TERM gatecontrol-agent setup "$@" >"$work/raw"
+    sudo --preserve-env=LANG,TERM gatecontrol-agent setup "$@" >"$work/all"
+  # (sudo itself marks its beginning and its end for the terminal on newer systems: just these two do not count)
+  sed -E 's/\x1b\]3008;(start|end)=[^\x1b\x07]*(\x1b\\|\x07)//g' "$work/all" >"$work/raw"
   sed 's/\x1b\[[0-9;]*m//g; s/\r$//' "$work/raw" >"$work/out"
 }
 has() { grep -qF -- "$1" "$work/out" || fail "missing: $1"; }
@@ -157,6 +159,10 @@ sh_box 'ip route del 128.0.0.0/1 dev tap9'; vpn 'one half'
 sh_box 'ip route del 0.0.0.0/1 dev tap9; ip route add default via 10.77.0.1 dev tap9 onlink table 77; ip rule add not fwmark 77 table 77 pref 100; ip rule add to 172.16.0.0/12 table main pref 90'; vpn 'a table of its own'
 sh_box 'ip rule del pref 100; ip rule del pref 90; ip link del tap9'
 nothing_left 'a VPN'
+
+say 'what sudo sends to the terminal by itself, without the agent'
+python3 -I "$root/test/setup/tty.py" 100 5 '' docker exec -it -u kim -e TERM=xterm "$box" sudo true >"$work/all"
+cat -v "$work/all"
 
 say 'GateControl does not answer in time, or plays with the terminal'
 console 40 '' "$gate" --name langsam
