@@ -22,6 +22,8 @@ const (
 	// those of the others. Switching the access on still works almost at once.
 	keepNo  = 10 * time.Second
 	maxWait = 5 * time.Minute
+	// it doubles up to here while the server goes on saying no
+	maxNo = time.Minute
 )
 
 // Hub is GateControl as seen from the VPN.
@@ -45,6 +47,7 @@ type key struct {
 	until   time.Time
 	no      error // what the server said last, until noUntil
 	noUntil time.Time
+	wait    time.Duration // how long the last no was kept
 }
 
 // NewHub: server is the address with the name of GateControl, hub its address in the VPN. The certificate has to be for the
@@ -98,8 +101,23 @@ func (h *Hub) refuse(account, value string, err error) {
 	k.mu.Lock()
 	defer k.mu.Unlock()
 	if k.value == value {
-		k.value, k.no, k.noUntil = "", err, h.now().Add(keepNo)
+		k.value = ""
+		h.say(k, err)
 	}
+}
+
+// say no for a while: longer each time, until the server takes a key again (taken).
+func (h *Hub) say(k *key, err error) {
+	k.wait = min(max(2*k.wait, keepNo), maxNo)
+	k.no, k.noUntil = err, h.now().Add(k.wait)
+}
+
+// taken: the server answered a request with a key of this account.
+func (h *Hub) taken(account string) {
+	k := h.of(account)
+	k.mu.Lock()
+	defer k.mu.Unlock()
+	k.wait = 0
 }
 
 // remember what the server said to the question for a key, when it was an answer.
@@ -115,7 +133,7 @@ func (h *Hub) remember(k *key, err error) {
 		h.busy, h.busyUntil = err, h.now().Add(wait)
 		h.mu.Unlock()
 	case e.Status >= 400 && e.Status < 500:
-		k.no, k.noUntil = err, h.now().Add(keepNo)
+		h.say(k, err)
 	}
 }
 

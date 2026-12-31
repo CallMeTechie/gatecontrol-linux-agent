@@ -12,8 +12,8 @@ Restart=on-failure
 RestartSec=5s
 # No picture of the memory on disk: it holds the token of this computer.
 LimitCORE=0
-# Far above what the service can need even when every account uses Claude Code as much as it may (about 250 MB); the
-# soft limit makes Go tidy up earlier.
+# Claude Code with every place taken and nothing answered: 240 MB measured, and up to 64 MB of answers. Go tidies up more
+# often from GOMEMLIMIT on; MemoryMax is well above it, so that the tunnel and the shares never end because of it.
 MemoryMax=640M
 Environment=GOMEMLIMIT=400MiB
 User=gatecontrol

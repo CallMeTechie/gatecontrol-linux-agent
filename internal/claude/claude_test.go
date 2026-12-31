@@ -323,7 +323,7 @@ func TestSaysWhyNot(t *testing.T) {
 	path := serve(t, g.hub("example.com"), 1000)
 	for _, code := range []string{"no_access", "stopped", "license_required", "not_vpn"} {
 		g.refuse = code
-		g.later(keepNo)
+		g.later(maxNo)
 		c := start(t, path)
 		c.say(`{"jsonrpc":"2.0","id":1,"method":"initialize","params":{}}`)
 		m := c.hear()
@@ -335,7 +335,7 @@ func TestSaysWhyNot(t *testing.T) {
 		t.Error("asked without a key")
 	}
 	g.refuse = ""
-	g.later(keepNo)
+	g.later(maxNo)
 	c := start(t, path)
 	for status, reason := range map[int]string{404: "server_old", 429: "rate_limited", 502: "unreachable", 500: "failed"} {
 		g.mcp = func(w http.ResponseWriter, _ *http.Request) {
@@ -796,5 +796,56 @@ func TestUnit(t *testing.T) {
 	// what connections may hold at most: all requests, one answer each twice (read and written), the buffers of the streams
 	if most := maxConns * (atOnce*(maxLine+smallEvent+32<<10) + 2*maxAnswer); most > 300<<20 {
 		t.Errorf("%d MB, too near to the limit", most>>20)
+	}
+}
+
+// B1: whoever is told no again and again asks less and less, and starts anew after a yes.
+func TestANoLastsLongerEachTime(t *testing.T) {
+	g := newGate(t)
+	h := g.hub("example.com")
+	ctx := context.Background()
+	g.refuse = "no_access"
+	ask := func() { _, _ = h.key(ctx, "demo", "") }
+	ask()
+	for i, wait := range []time.Duration{10, 20, 40, 60, 60} {
+		g.later(wait*time.Second - time.Second)
+		ask()
+		if n := g.calls(tokenPath); n != i+1 {
+			t.Fatalf("%d: %d questions, too early", i, n)
+		}
+		g.later(2 * time.Second)
+		ask()
+		if n := g.calls(tokenPath); n != i+2 {
+			t.Fatalf("%d: %d questions, too late", i, n)
+		}
+	}
+	g.refuse = ""
+	g.later(maxNo)
+	c := start(t, serve(t, h, 1000))
+	c.say(`{"jsonrpc":"2.0","id":1,"method":"tools/list"}`)
+	c.hear()
+	g.refuse = "stopped"
+	g.later(time.Hour)
+	ask()
+	n := g.calls(tokenPath)
+	g.later(keepNo)
+	ask()
+	if g.calls(tokenPath) != n+1 {
+		t.Error("after a yes it begins with the short wait again")
+	}
+}
+
+// B2: a name goes into the header as well and would make a request much bigger.
+func TestANameIsShort(t *testing.T) {
+	g := newGate(t)
+	c := start(t, serve(t, g.hub("example.com"), 1000))
+	const meta = `"_meta":{"io.modelcontextprotocol/protocolVersion":"2026-07-28"}`
+	c.say(`{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"` + strings.Repeat("a", maxHeader+1) + `",` + meta + `}}`)
+	if m := c.hear(); m["id"] != 1.0 || m["error"].(map[string]any)["code"] != float64(codeInvalid) {
+		t.Errorf("%v", m)
+	}
+	c.say(`{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"` + strings.Repeat("a", maxHeader) + `",` + meta + `}}`)
+	if m := c.hear(); m["result"] == nil || g.calls(mcpPath) != 1 {
+		t.Errorf("%v", m)
 	}
 }

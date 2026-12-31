@@ -68,6 +68,25 @@ docker exec "$box" gatecontrol-agent enroll "https://gate.example.test:$port" 11
 until_ok 30 'the tunnel stands' through
 [ -n "${GC_BOOT_BUG:-}" ] || until_ok 20 'and is reported' says connected
 
+# The installed service: its limits, and who may open which socket. The stand-in does not know Claude Code, so the right
+# answer is „server_old“: it went from the account through the socket, the service, the tunnel and TLS and back.
+as_demo() { docker exec -i "$box" runuser -u demo -- "$@"; }
+asks() { (echo '{"jsonrpc":"2.0","id":1,"method":"tools/list"}'; sleep 5) | as_demo gatecontrol-agent mcp | grep '"id":1,.*"reason":"server_old"' >/dev/null; }
+if [ -z "${GC_BOOT_BUG:-}" ]; then
+  say 'Claude Code: limits and sockets of the installed service'
+  pid=$(docker exec "$box" systemctl show -p MainPID --value gatecontrol-agent.service)
+  docker exec "$box" grep -E '^Max core file size +0 +0 ' "/proc/$pid/limits" || fail 'a core dump is possible'
+  [ "$(docker exec "$box" cat /sys/fs/cgroup/system.slice/gatecontrol-agent.service/memory.max)" = 671088640 ] || fail 'no limit for the memory'
+  docker exec "$box" sh -c "tr '\\0' '\\n' </proc/$pid/environ" | grep -x 'GOMEMLIMIT=400MiB' || fail 'GOMEMLIMIT is missing'
+  docker exec "$box" useradd -m -s /bin/bash demo
+  until_ok 5 'an ordinary account reaches GateControl through claude.sock' asks
+  docker exec "$box" test -S /run/gatecontrol-agent/agent.sock || fail 'there is no agent.sock'
+  ! as_demo test -w /run/gatecontrol-agent/agent.sock || fail 'an ordinary account can open agent.sock'
+  ! as_demo ls /run/gatecontrol-agent >/dev/null 2>&1 || fail 'an ordinary account can list the directory'
+  if echo | docker exec -i "$box" gatecontrol-agent mcp 2>/dev/null; then fail 'root got in'; fi
+  echo 'ok: agent.sock, the directory and root stay closed'
+fi
+
 say 'the computer restarts, DNS is not there yet'
 docker restart -t 20 "$box" >/dev/null
 until_ok 60 'the computer runs' booted

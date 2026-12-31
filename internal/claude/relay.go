@@ -24,6 +24,7 @@ const (
 	maxLine     = 256 << 10 // what the server takes
 	maxAnswer   = 1 << 20   // the server cuts its answers to 40,000 characters
 	smallEvent  = 64 << 10
+	maxHeader   = 4 << 10 // of a name that also goes into the header
 	atOnce      = 16
 	requestTime = 5 * time.Minute // the server lets nothing wait longer than 100 seconds
 	metaVersion = "io.modelcontextprotocol/protocolVersion"
@@ -145,6 +146,12 @@ func (r *relay) take(ctx context.Context, line []byte) {
 		r.fail(nil, codeInvalid, "the id must be a string or a number", "")
 		return
 	}
+	head, ok := r.mirror(m)
+	if !ok {
+		r.fail(m.ID, codeInvalid, "a name in it is too long", "")
+		return
+	}
+	m.Params = nil // it is in the line; a request may wait for long, and once is enough
 	id := string(m.ID)
 	select {
 	case r.slots <- struct{}{}:
@@ -182,7 +189,7 @@ func (r *relay) take(ctx context.Context, line []byte) {
 			cancel()
 			r.wg.Done()
 		}()
-		r.request(c, m, line, run.done)
+		r.request(c, m, head, line, run.done)
 	}()
 }
 
@@ -201,6 +208,10 @@ func (r *relay) notify(ctx context.Context, m message, line []byte) {
 		}
 		return
 	}
+	head, ok := r.mirror(m)
+	if !ok {
+		return
+	}
 	select {
 	case r.slots <- struct{}{}:
 	default:
@@ -211,14 +222,14 @@ func (r *relay) notify(ctx context.Context, m message, line []byte) {
 		defer func() { caught(r.log, recover()); <-r.slots; r.wg.Done() }()
 		c, cancel := context.WithTimeout(ctx, 20*time.Second)
 		defer cancel()
-		if res, err := r.send(c, m, line); err == nil {
+		if res, err := r.send(c, head, line); err == nil {
 			_ = res.Body.Close()
 		}
 	}()
 }
 
-func (r *relay) request(ctx context.Context, m message, line []byte, done func()) {
-	res, err := r.send(ctx, m, line)
+func (r *relay) request(ctx context.Context, m message, head http.Header, line []byte, done func()) {
+	res, err := r.send(ctx, head, line)
 	if err != nil {
 		if errors.Is(ctx.Err(), context.Canceled) {
 			return // nobody waits for it any more
@@ -379,7 +390,7 @@ func (r *relay) events(ctx context.Context, body io.Reader, m message, done func
 }
 
 // send with the key of the account; one the server no longer takes is replaced once.
-func (r *relay) send(ctx context.Context, m message, line []byte) (*http.Response, error) {
+func (r *relay) send(ctx context.Context, head http.Header, line []byte) (*http.Response, error) {
 	old := ""
 	for {
 		k, err := r.hub.key(ctx, r.account, old)
@@ -394,12 +405,15 @@ func (r *relay) send(ctx context.Context, m message, line []byte) (*http.Respons
 		req.Header.Set("Content-Type", "application/json")
 		req.Header.Set("Accept", "application/json, text/event-stream")
 		req.Header.Set("User-Agent", version.UserAgent())
-		r.mirror(req.Header, m)
+		for k, v := range head {
+			req.Header[k] = v
+		}
 		res, err := r.hub.stream.Do(req)
 		if err != nil {
 			return nil, err
 		}
 		if res.StatusCode != http.StatusUnauthorized {
+			r.hub.taken(r.account)
 			return res, nil
 		}
 		_ = res.Body.Close()
@@ -413,31 +427,41 @@ func (r *relay) send(ctx context.Context, m message, line []byte) (*http.Respons
 }
 
 // mirror: over HTTP some fields of the message also stand in the header. (2026-07-28; before that only the version.)
-func (r *relay) mirror(h http.Header, m message) {
+// → false: one of them is longer than any name can be.
+func (r *relay) mirror(m message) (http.Header, bool) {
 	var p struct {
 		Name string                     `json:"name"`
 		URI  string                     `json:"uri"`
 		Meta map[string]json.RawMessage `json:"_meta"`
 	}
 	_ = json.Unmarshal(m.Params, &p)
+	h, ok := http.Header{}, true
+	set := func(k, v string) {
+		if len(v) > maxHeader {
+			ok = false
+			return
+		}
+		h.Set(k, headerValue(v))
+	}
 	var v string
 	if json.Unmarshal(p.Meta[metaVersion], &v) == nil && v != "" {
-		h.Set("MCP-Protocol-Version", headerValue(v))
-		h.Set("Mcp-Method", headerValue(m.Method))
+		set("MCP-Protocol-Version", v)
+		set("Mcp-Method", m.Method)
 		switch m.Method {
 		case "tools/call", "prompts/get":
-			h.Set("Mcp-Name", headerValue(p.Name))
+			set("Mcp-Name", p.Name)
 		case "resources/read":
-			h.Set("Mcp-Name", headerValue(p.URI))
+			set("Mcp-Name", p.URI)
 		}
-		return
+		return h, ok
 	}
 	r.mu.Lock()
 	v = r.protocol
 	r.mu.Unlock()
 	if v != "" && m.Method != "initialize" {
-		h.Set("MCP-Protocol-Version", headerValue(v))
+		set("MCP-Protocol-Version", v)
 	}
+	return h, ok
 }
 
 // headerValue: what a header cannot hold goes as base64.
