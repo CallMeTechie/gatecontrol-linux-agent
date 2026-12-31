@@ -73,6 +73,7 @@ jobs:
           dpkg-deb --contents "$deb" | grep -q './usr/lib/systemd/system/gatecontrol-agent.service'
           dpkg-deb --contents "$deb" | grep -q './usr/lib/systemd/system/gatecontrol-agent-ssh.path'
           dpkg-deb --contents "$deb" | grep -q './usr/lib/systemd/system/gatecontrol-agent-ssh.service'
+          dpkg-deb --contents "$deb" | grep './usr/lib/systemd/system/gatecontrol-agent-keep-ssh.service' >/dev/null
           for f in usr/lib/gatecontrol-agent/setup usr/share/applications/gatecontrol-agent-setup.desktop usr/share/polkit-1/actions/de.callmetechie.gatecontrol-agent.policy; do
             dpkg-deb --contents "$deb" | grep "./$f" >/dev/null
           done
@@ -94,11 +95,12 @@ jobs:
         run: |
           sudo install -Dm755 /bin/true /usr/bin/gatecontrol-agent
           systemd-analyze verify packaging/systemd/gatecontrol-agent.service
-          systemd-analyze verify packaging/systemd/gatecontrol-agent-ssh.service packaging/systemd/gatecontrol-agent-ssh.path
-          sudo cp packaging/systemd/gatecontrol-agent.service packaging/systemd/gatecontrol-agent-ssh.service packaging/systemd/gatecontrol-agent-ssh.path /etc/systemd/system/
+          systemd-analyze verify packaging/systemd/gatecontrol-agent-ssh.service packaging/systemd/gatecontrol-agent-ssh.path packaging/systemd/gatecontrol-agent-keep-ssh.service
+          sudo cp packaging/systemd/gatecontrol-agent*.service packaging/systemd/gatecontrol-agent-ssh.path /etc/systemd/system/
           sudo systemctl daemon-reload
           systemd-analyze security gatecontrol-agent.service --no-pager || true
           systemd-analyze security gatecontrol-agent-ssh.service --no-pager || true
+          systemd-analyze security gatecontrol-agent-keep-ssh.service --no-pager || true
 
   setup-page:
     name: Set-up page in the browser
@@ -160,6 +162,36 @@ jobs:
           BASE: ${{ matrix.base }}
           PACKAGE: ${{ matrix.package }}
         run: sudo env "PATH=$PATH" test/setup/run.sh "$BASE" dist/$PACKAGE
+
+  update:
+    name: Update from 1.2.0 on ${{ matrix.base }} keeps the SSH server
+    needs: build
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { base: 'debian:12', package: '*.deb', old: gatecontrol-agent_amd64.deb }
+          - { base: 'debian:13', package: '*.deb', old: gatecontrol-agent_amd64.deb }
+          - { base: 'ubuntu:24.04', package: '*.deb', old: gatecontrol-agent_amd64.deb }
+          - { base: 'fedora:43', package: '*.rpm', old: gatecontrol-agent_x86_64.rpm }
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with: { name: packages-amd64, path: dist }
+      - name: 1.2.0, then this version, then autoremove
+        env:
+          BASE: ${{ matrix.base }}
+          PACKAGE: ${{ matrix.package }}
+          OLD: ${{ matrix.old }}
+        run: |
+          mkdir "$RUNNER_TEMP/old" && cd "$RUNNER_TEMP/old"
+          curl -fsSL --retry 3 -O "https://github.com/CallMeTechie/gatecontrol-linux-agent/releases/download/v1.2.0/$OLD"
+          printf '%s\n' 'b5ec0564b742e6b5a8bd0e9c523d7ae9227f0653989cb6bad361fd334865571d  gatecontrol-agent_amd64.deb' \
+            '9964e282e1d6aaf25e85107680ed4eba361c857d6ebf16d654bfb0ad51e2607e  gatecontrol-agent_x86_64.rpm' | sha256sum -c --ignore-missing
+          cd "$GITHUB_WORKSPACE"
+          sudo test/setup/update.sh "$BASE" dist/$PACKAGE "$RUNNER_TEMP/old/$OLD"
 
   boot:
     name: Tunnel after a restart (systemd, real WireGuard)

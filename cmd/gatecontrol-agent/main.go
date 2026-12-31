@@ -9,6 +9,7 @@
 //	sudo gatecontrol-agent allow <id> [--view] | deny <id>
 //	sudo gatecontrol-agent unenroll
 //	gatecontrol-agent run          (the systemd service)
+//	gatecontrol-agent keep-ssh     (once: note an SSH server that is there as wanted; gatecontrol-agent-keep-ssh.service)
 //	gatecontrol-agent apply-ssh    (the root helper: gatecontrol-agent-ssh.path → .service)
 package main
 
@@ -26,6 +27,7 @@ import (
 	"github.com/CallMeTechie/gatecontrol-linux-agent/internal/api"
 	"github.com/CallMeTechie/gatecontrol-linux-agent/internal/config"
 	"github.com/CallMeTechie/gatecontrol-linux-agent/internal/ctl"
+	"github.com/CallMeTechie/gatecontrol-linux-agent/internal/prepare"
 	"github.com/CallMeTechie/gatecontrol-linux-agent/internal/version"
 )
 
@@ -168,6 +170,8 @@ func (a *app) main(ctx context.Context, args []string) error {
 		return a.ssh(ctx, rest)
 	case "apply-ssh":
 		return a.applySSHHelper(ctx)
+	case "keep-ssh":
+		return a.keepSSH(ctx, prepare.Host())
 	case "wg-sync":
 		return a.wgSync(ctx)
 	case "run":

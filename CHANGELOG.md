@@ -19,10 +19,15 @@ Releases entstehen automatisch beim Merge auf `main` (`.github/workflows/release
 * **Das Paket installiert keinen SSH-Server mehr mit.** Bisher zogen Debian, Ubuntu und Fedora `openssh-server` als Empfehlung nach und
   schalteten ihn sofort ein, auch für Anmeldungen mit Passwort. Einrichtungsseite und `agent.sh` installieren ihn, wenn er gebraucht
   wird, nur mit Schlüsseln. Wer `share ssh` von Hand nutzt, installiert ihn vorher selbst. Ein vorhandener bleibt, wie er ist.
+* **Ein vorhandener SSH-Server bleibt auch nach `autoremove`.** Frühere Versionen hatten `openssh-server` als Empfehlung mitgebracht; ohne
+  sie würden `apt autoremove` und `dnf autoremove` ihn entfernen. Nach dem Update vermerkt der Agent ihn deshalb einmal als gewollt
+  (`apt-mark manual`, `dnf mark user`). Er installiert und startet dabei nichts. Läuft gerade eine andere Installation, versucht er es
+  später erneut (`journalctl -u gatecontrol-agent-keep-ssh`).
 * `enroll` schreibt den Zugang zuletzt. Fällt dabei der Strom aus, bleibt keine halbe Anmeldung zurück.
 * · Set-up page in the browser: menu entry “Set up GateControl” or `sudo gatecontrol-agent setup`; only on the computer itself,
   only for the account that opened it, closed afterwards. The code and the token go only to the address that was entered, redirects are
-  not followed any more. `enroll` writes the token last.
+  not followed any more. `enroll` writes the token last. The package does not bring an SSH server any more; one that is there is noted
+  as wanted once, so `autoremove` leaves it alone.
 
 ## [1.2.0] — 2026-12-29
 

@@ -57,6 +57,9 @@ func (p Paths) SSHAccounts() string { return filepath.Join(p.Etc, "ssh-accounts"
 // SetupFile is the rest of a set-up that was cut off after signing in (root only).
 func (p Paths) SetupFile() string { return filepath.Join(p.Etc, "setup.json") }
 
+// SSHKept says that an SSH server that was there is noted as wanted (root only; gatecontrol-agent-keep-ssh.service looks for it).
+func (p Paths) SSHKept() string { return filepath.Join(p.Etc, "ssh-kept") }
+
 // SSHWant is the wish of the service for the root helper.
 func (p Paths) SSHWant() string { return filepath.Join(p.State, "ssh.want") }
 

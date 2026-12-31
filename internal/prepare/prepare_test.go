@@ -280,15 +280,21 @@ func TestInstallationFails(t *testing.T) {
 const passwords = "PasswordAuthentication yes\nUsePAM yes\n" // and no Include
 
 var starts = map[string]func(f *fake, svc, sock string){
-	"runs":                      func(f *fake, svc, _ string) { f.units[svc], f.active[svc] = "enabled", true },
-	"runs, not switched on":     func(f *fake, svc, _ string) { f.active[svc] = true },
-	"switched on, stopped":      func(f *fake, svc, _ string) { f.units[svc] = "enabled" },
-	"switched off":              func(*fake, string, string) {},
-	"socket only, runs":         func(f *fake, _, sock string) { f.units[sock], f.active[sock] = "enabled", true },
-	"socket only, stopped":      func(f *fake, _, sock string) { f.units[sock] = "enabled" },
-	"locked":                    func(f *fake, svc, sock string) { f.units[svc], f.units[sock] = "masked", "masked" },
-	"socket locked, service on": func(f *fake, svc, sock string) { f.units[svc], f.units[sock] = "enabled", "masked" },
-	"not installed":             func(f *fake, _, _ string) { f.without() },
+	"runs":                             func(f *fake, svc, _ string) { f.units[svc], f.active[svc] = "enabled", true },
+	"runs, not switched on":            func(f *fake, svc, _ string) { f.active[svc] = true },
+	"switched on, stopped":             func(f *fake, svc, _ string) { f.units[svc] = "enabled" },
+	"switched off":                     func(*fake, string, string) {},
+	"socket only, runs":                func(f *fake, _, sock string) { f.units[sock], f.active[sock] = "enabled", true },
+	"socket only, stopped":             func(f *fake, _, sock string) { f.units[sock] = "enabled" },
+	"locked":                           func(f *fake, svc, sock string) { f.units[svc], f.units[sock] = "masked", "masked" },
+	"socket locked, service on":        func(f *fake, svc, sock string) { f.units[svc], f.units[sock] = "enabled", "masked" },
+	"not installed":                    func(f *fake, _, _ string) { f.without() },
+	"removed, its socket still active": func(f *fake, _, sock string) { f.without(); f.active[sock] = true },
+	"removed, its socket still active, old settings with passwords": func(f *fake, svc, sock string) {
+		f.without()
+		f.active[sock], f.active[svc] = true, true // (and a server that still runs without its file)
+		f.file("/etc/ssh/sshd_config", passwords)
+	},
 	"not installed, old settings with passwords": func(f *fake, _, _ string) {
 		f.without()
 		f.file("/etc/ssh/sshd_config", passwords)
@@ -319,7 +325,11 @@ func (f *fake) files() string {
 }
 
 func (f *fake) snap() before {
-	return before{maps.Clone(f.units), maps.Clone(f.active), f.programs["sshd"], f.files()}
+	active := map[string]bool{}
+	if f.programs["sshd"] { // (a socket without a server lets nobody in)
+		active = maps.Clone(f.active)
+	}
+	return before{maps.Clone(f.units), active, f.programs["sshd"], f.files()}
 }
 
 func anyActive(m map[string]bool) bool { return slices.Contains(slices.Collect(maps.Values(m)), true) }
@@ -348,13 +358,13 @@ func (f *fake) kept(what string, b before, off bool) {
 	if (anyActive(b.active) || anyOn(b.units)) && b.files != f.files() {
 		f.t.Errorf("%s: SSH in use has other settings", what)
 	}
-	if (anyActive(f.active) || anyOn(f.units)) && !anyActive(b.active) && !anyOn(b.units) && strings.Contains(f.settings(), "yes") {
+	if f.programs["sshd"] && (anyActive(f.active) || anyOn(f.units)) && !anyActive(b.active) && !anyOn(b.units) && strings.Contains(f.settings(), "yes") {
 		f.t.Errorf("%s: SSH is on and takes passwords", what)
 	}
 	if !off {
 		return
 	}
-	if anyActive(f.active) != anyActive(b.active) || anyOn(f.units) != anyOn(b.units) {
+	if (f.programs["sshd"] && anyActive(f.active)) != anyActive(b.active) || anyOn(f.units) != anyOn(b.units) {
 		f.t.Errorf("%s: SSH is not as before: %v %v", what, f.units, f.active)
 	}
 	if b.installed && b.files != f.files() {

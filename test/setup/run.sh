@@ -206,6 +206,41 @@ if sh_box 'command -v apt-get' >/dev/null; then
   keys_only || fail 'SSH takes passwords after the power failure'
   not_locked
   sh_box 'apt-get purge -y -qq openssh-server >/dev/null 2>&1; rm -rf /etc/ssh'
+
+  say 'SSH was removed, but its socket is still active (Ubuntu, until the next start): that is no SSH that runs'
+  socket_left() { in_box systemctl is-active --quiet ssh.socket; }
+  removed() { # <what to do with the settings before>
+    sh_box "export DEBIAN_FRONTEND=noninteractive; apt-get update -q; apt-get install -y -q --no-install-recommends openssh-server; $1
+      systemctl stop ssh.service; systemctl enable --now ssh.socket; apt-get remove -y -q openssh-server" >"$work/out" 2>&1 || fail 'cannot make this state'
+    ! in_box test -e /usr/sbin/sshd || fail 'sshd is still there'
+    if socket_left; then echo 'the socket is still active'; elif [ "$(sh_box '. /etc/os-release; echo $ID$VERSION_ID')" = ubuntu24.04 ]; then fail 'the socket is not active any more: this test proves nothing'; fi
+  }
+  removed :
+  open_page; page kim open "$key"
+  connect gcwartung 9999-9999-9999-9999
+  until_ok 240 'refused' phase failed
+  has invalid_or_expired
+  in_box systemctl stop gatecontrol-agent-setup.service
+  ! ssh_on || fail 'SSH is on after a refused code'
+  docker restart -t 20 "$box" >/dev/null; until_ok 90 'the computer runs' booted
+  ! ssh_on || fail 'SSH is on after a refused code and a restart'
+  removed "sed -i '1iPasswordAuthentication yes' /etc/ssh/sshd_config;"
+  open_page; page kim open "$key"
+  connect gcwartung 1111-1111-1111-1111
+  until_ok 60 'the page says what is wrong with SSH' phase failed
+  has ssh_passwords
+  in_box systemctl stop gatecontrol-agent-setup.service
+  ! in_box test -e /usr/sbin/sshd || fail 'installed all the same'
+  sh_box "systemctl stop ssh.socket; sed -i 1d /etc/ssh/sshd_config"
+  removed :
+  open_page; page kim open "$key"
+  connect gcwartung 1111-1111-1111-1111
+  until_ok 300 'signed in' signed_in
+  until_ok 60 'shared' shared_now gcwartung
+  ssh_on && keys_only || fail 'SSH does not run with keys only'
+  in_box systemctl stop gatecontrol-agent-setup.service
+  in_box gatecontrol-agent unenroll >/dev/null
+  sh_box 'systemctl disable --now ssh.socket ssh.service; apt-get purge -y -qq openssh-server; rm -rf /etc/ssh' >/dev/null 2>&1 || true
 fi
 
 say 'whoever relies on SSH is never locked out: every state before is the state afterwards'

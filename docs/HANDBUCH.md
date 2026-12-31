@@ -36,6 +36,12 @@ Das Paket legt den Benutzer `gatecontrol` an, die Verzeichnisse `/etc/gatecontro
 kleinen Root-Helfer `gatecontrol-agent-ssh.path` (schreibt die SSH-Zeile, siehe Abschnitt 3).
 Einen SSH-Server bringt das Paket nicht mit. Die Einrichtungsseite installiert ihn bei Bedarf, nur mit Schlüsseln. Für `share ssh` von
 Hand brauchst du `openssh-server` (Arch: `openssh`).
+
+**Update von 1.2.0 oder älter:** Diese Versionen brachten `openssh-server` mit. Damit `apt autoremove` oder `dnf autoremove` ihn nicht
+entfernt, vermerkt der Agent einen vorhandenen SSH-Server nach dem Update einmal als gewollt (`gatecontrol-agent-keep-ssh.service`, meist
+nach ein bis zwei Minuten, installiert und startet nichts). Nachsehen: `journalctl -u gatecontrol-agent-keep-ssh`. Von Hand:
+`sudo apt-mark manual openssh-server` oder `sudo dnf mark user openssh-server`. Brauchst du ihn nicht, entferne ihn selbst.
+
 Eine eigene apt-Paketquelle folgt (siehe Abschnitt 9).
 
 ## 2. Einrichten

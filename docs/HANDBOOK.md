@@ -37,6 +37,11 @@ The package creates the account `gatecontrol`, the directories `/etc/gatecontrol
 root helper `gatecontrol-agent-ssh.path` (writes the SSH line, see section 3). It does not bring an SSH server. The set-up page installs
 one when it is needed, with keys only. For `share ssh` by hand you need `openssh-server` (Arch: `openssh`).
 
+**Update from 1.2.0 or older:** those versions brought `openssh-server` along. So that `apt autoremove` or `dnf autoremove` does not remove
+it, the agent notes an SSH server that is there once as wanted after the update (`gatecontrol-agent-keep-ssh.service`, mostly after one or
+two minutes; it installs and starts nothing). To look: `journalctl -u gatecontrol-agent-keep-ssh`. By hand:
+`sudo apt-mark manual openssh-server` or `sudo dnf mark user openssh-server`. If you do not need it, remove it yourself.
+
 ## 2. Set up
 
 ### In the browser

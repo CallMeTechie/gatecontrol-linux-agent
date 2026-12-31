@@ -26,7 +26,12 @@ const dropin = "/etc/ssh/sshd_config.d/01-gatecontrol.conf"
 
 const dropinText = "# GateControl (agent.sh): SSH was not running before. Keys only, no passwords.\nPasswordAuthentication no\nKbdInteractiveAuthentication no\n"
 
+// sshRuns: SSH that somebody may rely on. (After `apt remove openssh-server` Ubuntu leaves ssh.socket active until the next start,
+// with nothing behind it: that is a computer without SSH, and what comes now is checked like everywhere else.)
 func (s *System) sshRuns(ctx context.Context) bool {
+	if !s.have("sshd") {
+		return false
+	}
 	_, err := s.Run(ctx, "systemctl", append([]string{"is-active", "--quiet"}, sshUnits...)...)
 	return err == nil
 }
@@ -65,8 +70,11 @@ func nothing() {}
 
 // bringUpSSH, where it does not run. install brings the missing packages. undo is never nil.
 func (s *System) bringUpSSH(ctx context.Context, install func() error) (undo func(), err error) {
-	before := s.units(ctx)
 	installed := s.have("sshd")
+	before := map[string]string{} // (without a server nothing was switched on, whatever links it left behind)
+	if installed {
+		before = s.units(ctx)
+	}
 	if unit := firstOn(before); installed && unit != "" {
 		// it starts with the computer anyway, with the settings it has (one that never ran has no keys of its own yet, and sshd
 		// says nothing about its settings then)
@@ -88,6 +96,11 @@ func (s *System) bringUpSSH(ctx context.Context, install func() error) (undo fun
 	}
 
 	made, err := s.makeDropin()
+	forget := func() {
+		if made {
+			_ = os.Remove(s.path(dropin))
+		}
+	}
 	undo = func() {
 		for u, state := range s.units(ctx) {
 			if on(state) && !on(before[u]) {
@@ -95,18 +108,17 @@ func (s *System) bringUpSSH(ctx context.Context, install func() error) (undo fun
 			}
 		}
 		s.stop(ctx)
-		if made {
-			_ = os.Remove(s.path(dropin))
-		}
+		forget()
 	}
 	if err != nil {
-		return undo, err
+		return forget, err
 	}
 	if !installed {
 		// the package may start the service by itself: what an earlier installation left behind is checked before
 		if err := s.leftovers(); err != nil {
-			return undo, err
+			return forget, err // (nothing was started or stopped: a server of somebody's own goes on)
 		}
+		s.stop(ctx) // a socket the removed package left active would let the new server answer at once
 	}
 	if err := install(); err != nil {
 		return undo, err

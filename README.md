@@ -93,6 +93,9 @@ More: [docs/HANDBOOK.md](docs/HANDBOOK.md).
   (`sudo gatecontrol-agent ssh allow <konto>`), nie root, nur `ssh-ed25519`, höchstens zwei Schlüssel, Absender im VPN.
   Kein sudoers-Eintrag, kein Fernbefehl. · The service only writes a wish; a small root helper (path unit, no network)
   checks it strictly and writes GateControl's line for a locally released account, never root.
+* `gatecontrol-agent-keep-ssh.service` läuft einmal nach Installation oder Update als root, ohne Netz: Er vermerkt einen vorhandenen
+  `openssh-server` als gewollt, damit `autoremove` ihn nicht entfernt. · Runs once as root, without network: notes an SSH server that is
+  there as wanted.
 * Die Einrichtungsseite (`setup`) läuft nur, solange sie jemand geöffnet hat: der Webteil als eigene systemd-Einheit mit
   `DynamicUser`, ohne Rechte und ohne Netz außer `127.0.0.1`, der Root-Teil daneben kennt nur wenige feste Aufträge und prüft
   alles selbst. Einmaliger Schlüssel, nur das Konto, das sie geöffnet hat, Prüfung von `Host` und `Origin`, strenge CSP.
