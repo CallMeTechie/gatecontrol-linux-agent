@@ -4,7 +4,7 @@ Releases entstehen automatisch beim Merge auf `main` (`.github/workflows/release
 `[Unreleased]` wird dabei zur Version. · Releases are made automatically on a merge to `main`; the
 `[Unreleased]` section then becomes the version.
 
-## [1.4.0] — 2026-12-31
+## [Unreleased]
 
 * **Am Handy bestätigen statt abtippen.** Die Einrichtungsseite zeigt jetzt einen Code und einen QR-Code. Du bestätigst in GateControl, dort
   stehen Name, Konto und Desktop. Der Einrichtungscode geht weiterhin. Braucht ein GateControl mit „Rechner verbinden“; bei einem älteren
@@ -16,7 +16,10 @@ Releases entstehen automatisch beim Merge auf `main` (`.github/workflows/release
   eingebauten Teile.
 * Ein Name, den GateControl ablehnen würde, fällt schon im ersten Schritt auf.
 * · Confirm with the phone instead of typing a code in, set-up in the console without a screen, and the set-up page in the home network
-  on request, with a PIN.
+  on request, with a PIN. No command prints control characters of a server any more.
+
+## [1.4.0] — 2026-12-31
+
 * **Claude Code verbinden.** Claude Code auf diesem Rechner kann über den Agenten in GateControl nachsehen, wenn du es dort erlaubst
   (`gatecontrol-agent mcp`, Handbuch Abschnitt 11). Es braucht dafür keinen Schlüssel und kein root, und es geht nur über das VPN.
   Voraussetzung ist ein GateControl, das die Seite „Claude Code“ hat. · Claude Code on this computer can look things up in GateControl
