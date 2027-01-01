@@ -12,6 +12,7 @@ Releases entstehen automatisch beim Merge auf `main` (`.github/workflows/release
 * **Aktualisieren aus GateControl:** Der Knopf unter **Fernzugriff › Geräte** stößt dasselbe Update an, auf Wunsch auch automatisch in der
   Nacht (neue Versionen nach 3 Tagen, nie während einer Sitzung). GateControl kann nur „sieh nach“ sagen, nicht, was installiert wird.
   Braucht das Plugin Fernzugriff mit diesem Knopf.
+* Arch, CachyOS: Nach einem Update läuft sofort die neue Version. Bisher lief die alte weiter bis zum nächsten Start.
 * Releases sind ab dieser Version signiert (GitHub-Attestierung, `docs/RELEASE.md`).
 * · A button in GateControl does the same, at night if you like. `sudo gatecontrol-agent update` installs the newest version: signed, going on when the connection breaks off, and back to the version
   before when the new one does not start. Releases are signed from this version on.

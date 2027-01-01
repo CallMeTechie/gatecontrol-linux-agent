@@ -64,6 +64,7 @@ type box struct {
 	runs    bool
 	linked  bool
 	since   time.Time
+	answers string            // the version that runs, when the package does not restart the service ("": it does)
 	broken  map[string]string // version → "start" | "link" | "flap"
 	refuse  map[string]string // version → what the package manager says instead of installing it
 	free    uint64
@@ -132,6 +133,9 @@ func (b *box) run(_ context.Context, name string, args ...string) (string, error
 		}
 		return "", nil
 	case name == "systemctl":
+		if args[0] == "restart" {
+			b.answers = b.has
+		}
 		return "", nil
 	case name == "journalctl":
 		return "panic: no\n", nil
@@ -184,7 +188,11 @@ func (b *box) updater() *Updater {
 			if how == "flap" {
 				since = time.Now()
 			}
-			return &Service{Version: b.has, Since: since, Registered: b.linked && how != "link", LastContact: time.Now()}, nil
+			v := b.has
+			if b.answers != "" {
+				v = b.answers
+			}
+			return &Service{Version: v, Since: since, Registered: b.linked && how != "link", LastContact: time.Now()}, nil
 		},
 		Free:   func(string) (uint64, bool, error) { return b.free, b.readOnl, nil },
 		Report: func(p Progress) { b.steps = append(b.steps, p.Step+":"+p.State) },
@@ -235,6 +243,16 @@ func TestUpdate(t *testing.T) {
 	b = newBox(t) // not set up yet: nothing to wait for
 	b.runs = false
 	b.want(Done, "", "1.8.0")
+}
+
+// A package that leaves the old version running (Arch, up to 1.5.1): restarted here.
+func TestPackageDoesNotRestart(t *testing.T) {
+	b := newBox(t)
+	b.answers = "1.7.0"
+	b.want(Done, "", "1.8.0")
+	if b.answers != "1.8.0" {
+		t.Error("the old version still runs")
+	}
 }
 
 func TestNeverBack(t *testing.T) {

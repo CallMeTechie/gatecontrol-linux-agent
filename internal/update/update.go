@@ -485,9 +485,15 @@ func (u *Updater) healthy(ctx context.Context, v string, before seen) error {
 	if !before.active {
 		return nil
 	}
-	// (the package restarts a service that runs; one that gave up in between it leaves alone)
-	_, _ = u.Run(ctx, "systemctl", "reset-failed", agentUnit)
-	_, _ = u.Run(ctx, "systemctl", "start", "--no-block", agentUnit)
+	// The package restarts a service that runs. One that gave up in between it leaves alone; and should the old version still answer,
+	// the package did not restart it.
+	do := "start"
+	if st, err := u.Status(ctx); err == nil && st.Version != v {
+		do = "restart"
+	}
+	for _, args := range [][]string{{"daemon-reload"}, {"reset-failed", agentUnit}, {do, "--no-block", agentUnit}} {
+		_, _ = u.Run(ctx, "systemctl", args...)
+	}
 	var since time.Time
 	steady := 0
 	begin := time.Now()
