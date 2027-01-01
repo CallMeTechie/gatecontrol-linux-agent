@@ -32,6 +32,9 @@ import (
 // The one place releases come from.
 const Releases = "https://github.com/CallMeTechie/gatecontrol-linux-agent/releases"
 
+// List of the releases with the time they were published (only for the nightly update).
+const List = "https://api.github.com/repos/CallMeTechie/gatecontrol-linux-agent/releases?per_page=50"
+
 // Bundle is the file of a release with the signature of its packages.
 const Bundle = "gatecontrol-agent.sigstore.json"
 
@@ -89,6 +92,8 @@ const (
 	ErrStart       = "start"        // the new version does not start
 	ErrLink        = "link"         // the new version does not reach GateControl, the old one did
 	ErrBack        = "back"         // … and going back failed too
+	ErrOff         = "off"          // switched off at this computer for GateControl
+	ErrTooOften    = "too_often"    // the service asked again and again
 	ErrStopped     = "stopped"      // the computer shuts down
 	ErrInternal    = "internal"
 )
@@ -176,6 +181,8 @@ type Updater struct {
 	Installed string // the version that is installed
 	GOARCH    string
 	Releases  string
+	List      string
+	Auto      bool // the nightly one: only what is out for a while
 	HTTP      *http.Client
 	// Verify checks a bundle and says what it signs. It fails when it was not made by the release workflow.
 	Verify func(ctx context.Context, bundle []byte) (*Signed, error)
@@ -233,7 +240,12 @@ func (u *Updater) update(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
-	to, err := Latest(ctx, u.HTTP, u.Releases)
+	var to string
+	if u.Auto {
+		to, err = u.ripe(ctx)
+	} else {
+		to, err = Latest(ctx, u.HTTP, u.Releases)
+	}
 	if err != nil {
 		return err
 	}
@@ -288,6 +300,9 @@ func (u *Updater) update(ctx context.Context) error {
 // back returns to the version that was there → why, always an error.
 func (u *Updater) back(ctx context.Context, pm *manager, last string, before seen, why error) error {
 	u.Log.Warn("going back", "to", u.Installed, "why", why)
+	m := u.recall()
+	m.Failed = u.p.To
+	u.keep(m)
 	u.step(StepBack)
 	if err := pm.install(ctx, u, last, true); err != nil {
 		return because(ErrBack, errors.Join(why, err))
@@ -353,6 +368,9 @@ func (u *Updater) fetch(ctx context.Context, pm *manager, v string) (string, err
 	signed, err := u.Verify(ctx, sig.Bytes())
 	if err != nil {
 		return "", because(ErrSignature, err)
+	}
+	if u.Auto && v != u.Installed && time.Since(signed.At) < Ripe {
+		return "", because(ErrRelease, fmt.Errorf("%s is said to be old, but was signed at %s", v, signed.At))
 	}
 	// The name carries the version and is signed with the content: an old package under a new name does not get through.
 	want := signed.Files[name]

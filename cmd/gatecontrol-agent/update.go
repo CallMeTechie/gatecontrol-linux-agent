@@ -2,24 +2,29 @@ package main
 
 import (
 	"context"
+	"errors"
 	"flag"
 	"fmt"
 	"io"
+	"os"
 	"os/exec"
 	"strconv"
 	"time"
 
+	"github.com/CallMeTechie/gatecontrol-linux-agent/internal/config"
 	"github.com/CallMeTechie/gatecontrol-linux-agent/internal/update"
 	"github.com/CallMeTechie/gatecontrol-linux-agent/internal/version"
 )
 
 // updating is what the command needs of the system (tests replace it).
 type updating struct {
-	latest   func(context.Context) (string, error)
-	start    func(context.Context) error
-	active   func(context.Context) bool
-	read     func() (*update.Progress, error)
-	tick     time.Duration
+	latest func(context.Context) (string, error)
+	start  func(context.Context) error
+	active func(context.Context) bool
+	read   func() (*update.Progress, error)
+	tick   time.Duration
+	// listen: systemd may have given up on the orders of the service in the meantime
+	listen   func(context.Context) error
 	patience time.Duration // until the unit has to have said something
 }
 
@@ -27,6 +32,9 @@ func hostUpdating() *updating {
 	return &updating{
 		latest: func(ctx context.Context) (string, error) { return update.Latest(ctx, update.Client(), update.Releases) },
 		start: func(ctx context.Context) error {
+			if err := update.AskRoot(update.RunDir); err != nil {
+				return err
+			}
 			_ = exec.CommandContext(ctx, "systemctl", "reset-failed", update.Unit).Run()                           // #nosec G204 -- a fixed unit
 			out, err := exec.CommandContext(ctx, "systemctl", "start", "--no-block", update.Unit).CombinedOutput() // #nosec G204 -- see above
 			if err != nil {
@@ -40,6 +48,11 @@ func hostUpdating() *updating {
 			return s == "active\n" || s == "activating\n" || s == "deactivating\n" || s == "reloading\n"
 		},
 		read: func() (*update.Progress, error) { return update.ReadProgress(update.ProgressFile()) },
+		listen: func(ctx context.Context) error {
+			const path = "gatecontrol-agent-update.path"
+			_ = exec.CommandContext(ctx, "systemctl", "reset-failed", path).Run()
+			return exec.CommandContext(ctx, "systemctl", "start", path).Run()
+		},
 		tick: 300 * time.Millisecond, patience: 45 * time.Second,
 	}
 }
@@ -50,8 +63,9 @@ func (a *app) update(ctx context.Context, args []string, sys *updating) error {
 	fs := flag.NewFlagSet("update", flag.ContinueOnError)
 	fs.SetOutput(io.Discard)
 	check := fs.Bool("check", false, "")
-	if err := fs.Parse(args); err != nil || fs.NArg() > 0 {
-		return fail(exitUsage, a.t("Aufruf: sudo gatecontrol-agent update [--check]", "Usage: sudo gatecontrol-agent update [--check]"))
+	remote := fs.String("remote", "", "")
+	if err := fs.Parse(args); err != nil || fs.NArg() > 0 || (*remote != "" && (*check || (*remote != "on" && *remote != "off"))) {
+		return fail(exitUsage, a.t("Aufruf: sudo gatecontrol-agent update [--check | --remote on|off]", "Usage: sudo gatecontrol-agent update [--check | --remote on|off]"))
 	}
 	if *check {
 		return a.updateCheck(ctx, sys)
@@ -59,18 +73,53 @@ func (a *app) update(ctx context.Context, args []string, sys *updating) error {
 	if err := a.needRoot(); err != nil {
 		return err
 	}
-	old := ""
+	if *remote != "" {
+		return a.updateRemote(ctx, *remote == "on", sys)
+	}
 	if sys.active(ctx) {
 		fmt.Fprintln(a.out, a.t("Ein Update läuft schon. Hier siehst du, wie weit es ist.", "An update is running already. This is how far it is."))
-	} else {
-		if p, _ := sys.read(); p != nil {
-			old = p.Run
+		p, err := a.follow(ctx, sys, "")
+		if p == nil || (p.State != update.Nothing && p.Code != update.ErrTooOften && p.Code != update.ErrOff) {
+			return err
 		}
-		if err := sys.start(ctx); err != nil {
-			return fail(exitDaemon, err.Error())
+		// (it was one that GateControl asked for, and that is pickier: now the one of root)
+		for i := 0; sys.active(ctx) && i < 100; i++ {
+			time.Sleep(sys.tick)
 		}
 	}
-	return a.follow(ctx, sys, old)
+	old := ""
+	if p, _ := sys.read(); p != nil {
+		old = p.Run
+	}
+	if err := sys.start(ctx); err != nil {
+		return fail(exitDaemon, err.Error())
+	}
+	p, err := a.follow(ctx, sys, old)
+	if p != nil && p.State == update.Nothing {
+		fmt.Fprintln(a.out, a.t("Es gibt nichts Neues.", "There is nothing newer."))
+	}
+	return err
+}
+
+// updateRemote: may GateControl ask this computer to look for an update? Only root decides, and the root part looks itself.
+func (a *app) updateRemote(ctx context.Context, on bool, sys *updating) error {
+	f := a.store.P.UpdateOff()
+	if on {
+		if err := os.Remove(f); err != nil && !errors.Is(err, os.ErrNotExist) {
+			return fail(exitUsage, err.Error())
+		}
+		if err := sys.listen(ctx); err != nil {
+			return fail(exitDaemon, "gatecontrol-agent-update.path: "+err.Error())
+		}
+		fmt.Fprintln(a.out, a.t("GateControl darf diesen Rechner bitten, nach einem Update zu sehen.", "GateControl may ask this computer to look for an update."))
+		return nil
+	}
+	if err := config.WriteFileAtomic(f, []byte("sudo gatecontrol-agent update --remote on\n"), 0o644); err != nil {
+		return fail(exitUsage, err.Error())
+	}
+	fmt.Fprintln(a.out, a.t("Updates aus GateControl sind für diesen Rechner aus, auch die automatischen. Hier geht es weiter mit: sudo gatecontrol-agent update",
+		"Updates from GateControl are off for this computer, the automatic ones too. Here it still works with: sudo gatecontrol-agent update"))
+	return nil
 }
 
 func (a *app) updateCheck(ctx context.Context, sys *updating) error {
@@ -96,7 +145,7 @@ func (a *app) installed(v string) { fmt.Fprintln(a.out, a.t("Installiert: ", "In
 func (a *app) found(v string)     { fmt.Fprintln(a.out, a.t("Neu:         ", "New:       ")+v) }
 
 // follow prints what the unit reports until it ends. old: the report that was there before.
-func (a *app) follow(ctx context.Context, sys *updating, old string) error {
+func (a *app) follow(ctx context.Context, sys *updating, old string) (*update.Progress, error) {
 	said, from, to := "", false, false
 	begin := time.Now()
 	for {
@@ -113,7 +162,7 @@ func (a *app) follow(ctx context.Context, sys *updating, old string) error {
 				to = true
 			}
 			if p.Ended() {
-				return a.ended(p)
+				return p, a.ended(p)
 			}
 			if p.Step != said {
 				said = p.Step
@@ -121,11 +170,11 @@ func (a *app) follow(ctx context.Context, sys *updating, old string) error {
 			}
 		}
 		if (fresh && !running) || (!fresh && time.Since(begin) > sys.patience) {
-			return fail(exitDaemon, a.t("Das Update ist abgebrochen. Den Grund zeigt: ", "The update broke off. For the reason see: ")+updateLog)
+			return nil, fail(exitDaemon, a.t("Das Update ist abgebrochen. Den Grund zeigt: ", "The update broke off. For the reason see: ")+updateLog)
 		}
 		select {
 		case <-ctx.Done():
-			return fail(exitOK, a.t("Das Update läuft weiter. Wie weit es ist, zeigt noch einmal: sudo gatecontrol-agent update",
+			return nil, fail(exitOK, a.t("Das Update läuft weiter. Wie weit es ist, zeigt noch einmal: sudo gatecontrol-agent update",
 				"The update goes on. To see how far it is, run again: sudo gatecontrol-agent update"))
 		case <-time.After(sys.tick):
 		}
@@ -154,7 +203,6 @@ func (a *app) sayStep(p *update.Progress) {
 func (a *app) ended(p *update.Progress) error {
 	switch p.State {
 	case update.Nothing:
-		fmt.Fprintln(a.out, a.t("Es gibt nichts Neues.", "There is nothing newer."))
 		return nil
 	case update.Done:
 		fmt.Fprintln(a.out, a.t("Fertig: "+p.From+" → "+p.To+". Anmeldung und Freigaben sind wie vorher.", "Done: "+p.From+" → "+p.To+". The sign-in and the shares are as before."))
@@ -217,6 +265,10 @@ func (a *app) updateReason(p *update.Progress) string {
 		return a.t(p.To+" hat sich nicht wieder mit GateControl verbunden. Grund: ", p.To+" did not connect to GateControl again. Reason: ") + updateLog + "."
 	case update.ErrBack:
 		return a.t("Auch der Weg zurück zu "+p.From+" hat nicht geklappt. Grund: ", "Returning to "+p.From+" did not work either. Reason: ") + updateLog + "."
+	case update.ErrOff:
+		return a.t("Updates aus GateControl sind an diesem Rechner aus.", "Updates from GateControl are switched off at this computer.")
+	case update.ErrTooOften:
+		return a.t("Es wurde zu oft nach einem Update gefragt. Warte eine Stunde.", "An update was asked for too often. Wait an hour.")
 	case update.ErrStopped:
 		return a.t("Der Rechner wird gerade heruntergefahren.", "The computer is being shut down.")
 	}

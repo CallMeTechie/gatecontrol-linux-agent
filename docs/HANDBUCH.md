@@ -41,6 +41,12 @@ Das lädt die neueste Version, prüft ihre Signatur, installiert sie mit apt, pa
   selbst zur vorigen zurück.
 * **Kein Internet, kein Platz, falsche Signatur:** Es wird nichts geändert, und der Befehl sagt den Grund. Installiert gerade ein anderes
   Programm etwas, wartet das Update bis zu fünf Minuten.
+**Aus GateControl:** Unter **Fernzugriff › Geräte** steht die Version und, wenn es eine neue gibt, der Knopf „Aktualisieren“. Dort lässt
+sich auch „Automatisch aktualisieren“ einschalten (Vorgabe: aus): nachts zwischen 3 und 5 Uhr nach der Uhr dieses Rechners, neue Versionen
+erst nach 3 Tagen, nie während einer Sitzung. Eine Version, die hier nicht lief, versucht er nachts nicht noch einmal. GateControl sagt
+dem Rechner nur, dass er nachsehen soll. Woher das Update kommt und was es ist, entscheidet der Rechner selbst.
+Möchtest du das an diesem Rechner nicht: `sudo gatecontrol-agent update --remote off`. Der Befehl `update` geht hier weiter.
+
 * **Mehr dazu** steht im Journal: `sudo journalctl -u gatecontrol-agent-update`.
 
 ## 1. Installieren
@@ -301,7 +307,7 @@ Exit-Codes der CLI: 0 ok, 1 Bedienfehler, 2 vom Server abgelehnt, 3 Netz, 4 nich
 ## 11. Claude Code
 
 Läuft Claude Code auf diesem Rechner, kann es in GateControl nachsehen, wenn du es erlaubst. Schalte den Zugang in
-GateControl beim Rechner unter **„Claude Code“** ein. Führe dann mit genau dem Konto, das du dort angibst, diesen Befehl aus:
+GateControl unter **Einstellungen › MCP-Zugang** beim Rechner ein. Führe dann mit genau dem Konto, das du dort angibst, diesen Befehl aus:
 
 ```
 claude mcp add --scope user gatecontrol -- gatecontrol-agent mcp

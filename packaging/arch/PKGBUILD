@@ -42,6 +42,7 @@ package() {
   install -Dm644 packaging/systemd/gatecontrol-agent-ssh.path "$pkgdir/usr/lib/systemd/system/gatecontrol-agent-ssh.path"
   install -Dm644 packaging/systemd/gatecontrol-agent-ssh.service "$pkgdir/usr/lib/systemd/system/gatecontrol-agent-ssh.service"
   install -Dm644 packaging/systemd/gatecontrol-agent-update.service "$pkgdir/usr/lib/systemd/system/gatecontrol-agent-update.service"
+  install -Dm644 packaging/systemd/gatecontrol-agent-update.path "$pkgdir/usr/lib/systemd/system/gatecontrol-agent-update.path"
   install -Dm755 update "$pkgdir/usr/lib/gatecontrol-agent/bin/update"
   install -Dm644 packaging/sysusers.conf "$pkgdir/usr/lib/sysusers.d/gatecontrol-agent.conf"
   install -Dm644 packaging/tmpfiles.conf "$pkgdir/usr/lib/tmpfiles.d/gatecontrol-agent.conf"

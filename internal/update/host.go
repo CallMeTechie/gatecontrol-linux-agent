@@ -18,7 +18,7 @@ import (
 // Host is the Updater of this computer (Verify is still missing).
 func Host(dir string, log *slog.Logger) *Updater {
 	return &Updater{
-		Installed: version.Version, GOARCH: runtime.GOARCH, Releases: Releases, HTTP: Client(), Dir: dir, Log: log,
+		Installed: version.Version, GOARCH: runtime.GOARCH, Releases: Releases, List: List, HTTP: Client(), Dir: dir, Log: log,
 		Run: run, LookPath: exec.LookPath, Status: status, Free: free,
 		Tick: 2 * time.Second, StartWait: time.Minute, LinkWait: 3 * time.Minute, LockWait: 5 * time.Minute,
 		PacmanLock: "/var/lib/pacman/db.lck",

@@ -119,7 +119,8 @@ More: [docs/HANDBOOK.md](docs/HANDBOOK.md).
   (`sudo gatecontrol-agent ssh allow <konto>`), nie root, nur `ssh-ed25519`, höchstens zwei Schlüssel, Absender im VPN.
   Kein sudoers-Eintrag, kein Fernbefehl. · The service only writes a wish; a small root helper (path unit, no network)
   checks it strictly and writes GateControl's line for a locally released account, never root.
-* `gatecontrol-agent-update.service` (root) läuft nur während eines Updates. Er nimmt von niemandem etwas an: weder Adresse noch Version,
+* `gatecontrol-agent-update.service` (root) läuft nur während eines Updates, gestartet vom Befehl oder, wenn GateControl darum bittet,
+  über `gatecontrol-agent-update.path`. Er nimmt von niemandem etwas an: weder Adresse noch Version,
   Datei oder Prüfsumme. Er lädt nur von den Releases dieses Projekts, nur Neueres, und installiert nur, was der Release-Ablauf auf `main`
   signiert hat (GitHub-Attestierung, [docs/RELEASE.md](docs/RELEASE.md)). · Runs only during an update, takes nothing from anybody, and
   installs only newer releases that the release workflow on `main` signed.

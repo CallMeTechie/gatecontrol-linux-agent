@@ -4,10 +4,12 @@ import (
 	"bytes"
 	"context"
 	"errors"
+	"os"
 	"strings"
 	"testing"
 	"time"
 
+	"github.com/CallMeTechie/gatecontrol-linux-agent/internal/config"
 	"github.com/CallMeTechie/gatecontrol-linux-agent/internal/update"
 	"github.com/CallMeTechie/gatecontrol-linux-agent/internal/version"
 )
@@ -15,8 +17,10 @@ import (
 // unit plays gatecontrol-agent-update.service: one report after the other.
 type unit struct {
 	reports []*update.Progress
+	next    []*update.Progress // of the unit that is started
 	on      bool
 	started int
+	listens int
 	latest  string
 	err     error
 }
@@ -24,8 +28,16 @@ type unit struct {
 func (u *unit) sys() *updating {
 	return &updating{
 		latest: func(context.Context) (string, error) { return u.latest, u.err },
-		start:  func(context.Context) error { u.started++; u.on = true; return nil },
+		start: func(context.Context) error {
+			u.started++
+			u.on = true
+			if u.next != nil {
+				u.reports = u.next
+			}
+			return nil
+		},
 		active: func(context.Context) bool { return u.on },
+		listen: func(context.Context) error { u.listens++; return nil },
 		read: func() (*update.Progress, error) {
 			if !u.on || len(u.reports) == 0 {
 				return &update.Progress{V: 1, Run: "old", State: update.Done, From: "1.6.0", To: "1.7.0"}, nil
@@ -73,6 +85,12 @@ Fertig: 1.7.0 → 1.8.0. Anmeldung und Freigaben sind wie vorher.
 	if out, code := runUpdate(t, u, "de", 0); u.started != 0 || code != 0 || !strings.HasPrefix(out, "Ein Update läuft schon.") {
 		t.Error(code, out)
 	}
+	// that one was asked for by GateControl and found nothing it may install: root gets its own
+	u = &unit{on: true, reports: []*update.Progress{{V: 1, Run: "night", State: update.Nothing, From: "1.7.0"}}}
+	u.next = []*update.Progress{step(update.StepStart, update.Done, "")}
+	if out, code := runUpdate(t, u, "de", 0); u.started != 1 || code != 0 || !strings.Contains(out, "Fertig") {
+		t.Error(code, out)
+	}
 	u = &unit{}
 	if _, code := runUpdate(t, u, "de", 1000); code != exitUsage || u.started != 0 {
 		t.Error("goes without root")
@@ -99,7 +117,7 @@ func TestUpdateSaysWhy(t *testing.T) {
 	// every reason has words in both languages
 	strange, _ := runUpdate(t, &unit{reports: []*update.Progress{step("", update.Failed, "?")}}, "en", 0)
 	for _, c := range []string{update.ErrOffline, update.ErrRelease, update.ErrSignature, update.ErrNoWayBack, update.ErrSpace, update.ErrReadOnly, update.ErrNotPackaged, update.ErrNotRelease,
-		update.ErrBusy, update.ErrInterrupted, update.ErrInstall, update.ErrStart, update.ErrLink, update.ErrBack, update.ErrStopped} {
+		update.ErrBusy, update.ErrInterrupted, update.ErrInstall, update.ErrStart, update.ErrLink, update.ErrBack, update.ErrTooOften, update.ErrOff, update.ErrStopped} {
 		out, code := runUpdate(t, &unit{reports: []*update.Progress{step("", update.Failed, c)}}, "en", 0)
 		if out == strange || code == 0 {
 			t.Error(c, out)
@@ -112,6 +130,26 @@ func TestUpdateSaysWhy(t *testing.T) {
 	}
 	if out, code := runUpdate(t, &unit{}, "de", 0); code != exitDaemon || !strings.Contains(out, "abgebrochen") {
 		t.Error(code, out)
+	}
+}
+
+func TestUpdateRemote(t *testing.T) {
+	var out bytes.Buffer
+	a := &app{out: &out, errw: &out, lang: "de", uid: 0, store: config.Store{P: config.Paths{Etc: t.TempDir()}}}
+	u := &unit{}
+	do := func(uid int, args ...string) int {
+		a.uid = uid
+		return a.exitCode(a.update(context.Background(), args, u.sys()))
+	}
+	is := func() bool { _, err := os.Stat(a.store.P.UpdateOff()); return err == nil }
+	if do(1000, "--remote", "off") == 0 || is() {
+		t.Error("goes without root")
+	}
+	if do(0, "--remote", "off") != 0 || !is() || do(0, "--remote", "on") != 0 || is() || u.listens != 1 || do(0, "--remote", "on") != 0 {
+		t.Error(out.String())
+	}
+	if do(0, "--remote", "maybe") != exitUsage || do(0, "--remote", "off", "--check") != exitUsage {
+		t.Error("takes anything")
 	}
 }
 

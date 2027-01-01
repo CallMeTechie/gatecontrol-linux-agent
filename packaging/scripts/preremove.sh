@@ -6,7 +6,7 @@ case "$1" in
 esac
 if [ -d /run/systemd/system ]; then
   systemctl disable --now gatecontrol-agent.service >/dev/null 2>&1 || true
-  systemctl disable --now gatecontrol-agent-ssh.path gatecontrol-agent-ssh.service gatecontrol-agent-keep-ssh.service >/dev/null 2>&1 || true
+  systemctl disable --now gatecontrol-agent-ssh.path gatecontrol-agent-update.path gatecontrol-agent-ssh.service gatecontrol-agent-keep-ssh.service >/dev/null 2>&1 || true
 fi
 # the firewall table of the agent
 command -v nft >/dev/null 2>&1 && nft delete table inet gatecontrol >/dev/null 2>&1 || true

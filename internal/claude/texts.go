@@ -11,7 +11,7 @@ import (
 var errCut = errors.New("cut")
 
 var texts = map[string][2]string{
-	"no_access":        {"Für dieses Konto gibt es keinen eingeschalteten Zugang. Schalte ihn in GateControl beim Rechner unter „Claude Code“ ein.", "There is no switched-on access for this account. Switch it on in GateControl, at the computer under “Claude Code”."},
+	"no_access":        {"Für dieses Konto gibt es keinen eingeschalteten Zugang. Schalte ihn in GateControl unter Einstellungen › MCP-Zugang beim Rechner ein.", "There is no switched-on access for this account. Switch it on in GateControl at the computer, under Settings › MCP access."},
 	"stopped":          {"Claude ist in GateControl überall gestoppt.", "Claude is stopped everywhere in GateControl."},
 	"license_required": {"Die Lizenz von GateControl enthält API-Zugänge nicht.", "The licence of GateControl does not include API access."},
 	"not_vpn":          {"Die Anfrage kam nicht über das VPN an. Prüfe die Verbindung: sudo gatecontrol-agent status", "The request did not arrive through the VPN. Check the connection: sudo gatecontrol-agent status"},

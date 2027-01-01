@@ -85,6 +85,7 @@ type Register struct {
 	Desktop    DesktopInfo `json:"desktop"`
 	VPN        *VPNInfo    `json:"vpn,omitempty"` // older plugins ignore it
 	Online     bool        `json:"online,omitempty"`
+	Update     *UpdateInfo `json:"update,omitempty"`
 }
 
 // VPNInfo tells the plugin whether the tunnel really stands: the reports go over the public address and arrive without it.
@@ -97,12 +98,13 @@ type VPNInfo struct {
 // HostAnswer of host/register.
 type HostAnswer struct {
 	Host struct {
-		DeviceID  int        `json:"deviceId"`
-		Platform  string     `json:"platform"`
-		ShareMode string     `json:"shareMode"`
-		AllowOpen bool       `json:"allowOpen"`
-		State     string     `json:"state"`
-		SSH       *SSHAnswer `json:"ssh"`
+		DeviceID  int           `json:"deviceId"`
+		Platform  string        `json:"platform"`
+		ShareMode string        `json:"shareMode"`
+		AllowOpen bool          `json:"allowOpen"`
+		State     string        `json:"state"`
+		SSH       *SSHAnswer    `json:"ssh"`
+		Update    *UpdateAnswer `json:"update"`
 		Desktop   *struct {
 			Offered  bool   `json:"offered"`
 			Protocol string `json:"protocol"`
@@ -127,10 +129,11 @@ type Request struct {
 
 // StateAnswer of host/state.
 type StateAnswer struct {
-	ShareMode string     `json:"shareMode"`
-	AllowOpen bool       `json:"allowOpen"`
-	Pending   []Request  `json:"pending"`
-	SSH       *SSHAnswer `json:"ssh"`
+	ShareMode string        `json:"shareMode"`
+	AllowOpen bool          `json:"allowOpen"`
+	Pending   []Request     `json:"pending"`
+	SSH       *SSHAnswer    `json:"ssh"`
+	Update    *UpdateAnswer `json:"update"`
 }
 
 // Signal of the plugin (data of a silent push).

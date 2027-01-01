@@ -26,6 +26,7 @@ func main() {
 		w.Header().Set("Location", "https://"+r.Host+"/r/tag/v"+strings.TrimSpace(string(b)))
 		w.WriteHeader(http.StatusFound)
 	})
+	mux.HandleFunc("/list", func(w http.ResponseWriter, r *http.Request) { http.ServeFile(w, r, filepath.Join(dir, "list")) }) // #nosec G703 -- a tool of the test
 	files := http.StripPrefix("/r/download/v", http.FileServer(http.Dir(dir)))
 	mux.HandleFunc("/r/download/", func(w http.ResponseWriter, r *http.Request) {
 		log.Println(r.Method, r.URL.Path) // #nosec G706 -- the log of the test
