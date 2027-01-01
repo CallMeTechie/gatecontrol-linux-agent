@@ -14,7 +14,28 @@ GateControl-Server, meldet das Gerät beim Plugin an und gibt **SSH (mit tmux)**
 | CachyOS / Arch | `.pkg.tar.zst`, `PKGBUILD` (AUR) | x86_64 (aarch64) |
 | Fedora, openSUSE | `.rpm` nebenbei, **ohne Paketquelle und ohne Zusage** | x86_64, aarch64 |
 
-## Herunterladen · Download
+## Installieren · Install
+
+Am Rechner diese eine Zeile einfügen, mit der Adresse des eigenen GateControl. Sie installiert alles und zeigt einen Code, den du in
+GateControl bestätigst · paste this one line on the computer, with the address of your GateControl:
+
+```sh
+wget -qO- https://gate.example.org/agent.sh | sh
+```
+
+## Aktualisieren · Update
+
+```sh
+sudo gatecontrol-agent update            # neueste Version installieren · install the newest version
+gatecontrol-agent update --check         # nur nachsehen · only look
+```
+
+Anmeldung und Freigaben bleiben. Startet die neue Version nicht, kehrt der Rechner zur vorigen zurück · the sign-in and the shares stay;
+when the new version does not start, the computer returns to the one before. Ältere Agenten ohne diesen Befehl: die Zeile von oben noch
+einmal einfügen · older agents without this command: paste the line from above again.
+
+<details>
+<summary>Von Hand herunterladen · Download by hand</summary>
 
 Alle Versionen mit Paketen, `SHA256SUMS` und `PKGBUILD`: **[Releases](https://github.com/CallMeTechie/gatecontrol-linux-agent/releases)**.
 Diese Links zeigen immer auf die neueste Version · these links always give the newest version:
@@ -42,6 +63,11 @@ curl -LO https://github.com/CallMeTechie/gatecontrol-linux-agent/releases/latest
 ```
 
 Prüfen · verify: `SHA256SUMS` von der Release-Seite laden, dann `sha256sum -c --ignore-missing SHA256SUMS`.
+
+Mit GitHubs Programm auch die Signatur · with the GitHub CLI the signature as well:
+`gh attestation verify gatecontrol-agent_amd64.deb --repo CallMeTechie/gatecontrol-linux-agent`.
+
+</details>
 
 ## Einrichten im Browser · Set up in the browser
 
@@ -93,6 +119,11 @@ More: [docs/HANDBOOK.md](docs/HANDBOOK.md).
   (`sudo gatecontrol-agent ssh allow <konto>`), nie root, nur `ssh-ed25519`, höchstens zwei Schlüssel, Absender im VPN.
   Kein sudoers-Eintrag, kein Fernbefehl. · The service only writes a wish; a small root helper (path unit, no network)
   checks it strictly and writes GateControl's line for a locally released account, never root.
+* `gatecontrol-agent-update.service` (root) läuft nur während eines Updates, gestartet vom Befehl oder, wenn GateControl darum bittet,
+  über `gatecontrol-agent-update.path`. Er nimmt von niemandem etwas an: weder Adresse noch Version,
+  Datei oder Prüfsumme. Er lädt nur von den Releases dieses Projekts, nur Neueres, und installiert nur, was der Release-Ablauf auf `main`
+  signiert hat (GitHub-Attestierung, [docs/RELEASE.md](docs/RELEASE.md)). · Runs only during an update, takes nothing from anybody, and
+  installs only newer releases that the release workflow on `main` signed.
 * `gatecontrol-agent-keep-ssh.service` läuft einmal nach Installation oder Update als root, ohne Netz: Er vermerkt einen vorhandenen
   `openssh-server` als gewollt, damit `autoremove` ihn nicht entfernt. · Runs once as root, without network: notes an SSH server that is
   there as wanted.

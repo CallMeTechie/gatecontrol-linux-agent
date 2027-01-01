@@ -4,6 +4,19 @@ Releases entstehen automatisch beim Merge auf `main` (`.github/workflows/release
 `[Unreleased]` wird dabei zur Version. · Releases are made automatically on a merge to `main`; the
 `[Unreleased]` section then becomes the version.
 
+## [Unreleased]
+
+* **Aktualisieren mit einem Befehl:** `sudo gatecontrol-agent update` holt die neueste Version, prüft ihre Signatur und installiert sie mit
+  apt, pacman oder dnf. Anmeldung und Freigaben bleiben. Das Update läuft weiter, wenn die Verbindung abbricht, und kehrt zur vorigen
+  Version zurück, wenn die neue nicht startet. `gatecontrol-agent update --check` sieht nur nach.
+* **Aktualisieren aus GateControl:** Der Knopf unter **Fernzugriff › Geräte** stößt dasselbe Update an, auf Wunsch auch automatisch in der
+  Nacht (neue Versionen nach 3 Tagen, nie während einer Sitzung). GateControl kann nur „sieh nach“ sagen, nicht, was installiert wird.
+  Braucht das Plugin Fernzugriff mit diesem Knopf.
+* Arch, CachyOS: Nach einem Update läuft sofort die neue Version. Bisher lief die alte weiter bis zum nächsten Start.
+* Releases sind ab dieser Version signiert (GitHub-Attestierung, `docs/RELEASE.md`).
+* · A button in GateControl does the same, at night if you like. `sudo gatecontrol-agent update` installs the newest version: signed, going on when the connection breaks off, and back to the version
+  before when the new one does not start. Releases are signed from this version on.
+
 ## [1.5.1] — 2027-01-01
 
 * **Claude Code verbindet sich auch dann, wenn GateControl auf demselben Rechner läuft.** Linux nahm dort die Adresse von GateControl als

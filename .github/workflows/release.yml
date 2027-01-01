@@ -86,6 +86,9 @@ jobs:
     runs-on: ubuntu-latest
     permissions:
       contents: write
+      # the signature of the packages (an attestation of GitHub): no key of ours
+      id-token: write
+      attestations: write
     outputs:
       released: ${{ steps.check_tag.outputs.exists == 'false' }}
     steps:
@@ -200,6 +203,7 @@ jobs:
           test "$(dpkg-deb -f dist/latest/gatecontrol-agent_amd64.deb Version)" = "$NEW_VERSION-1"
           dpkg-deb --contents dist/latest/gatecontrol-agent_amd64.deb | grep -q './usr/lib/systemd/system/gatecontrol-agent.service'
           file dist/amd64/gatecontrol-agent | grep -q 'statically linked'
+          if grep -l updatetest-releases dist/*/update; then exit 1; fi   # never the one of the tests
 
       - name: Push version bump and tag
         if: steps.check_tag.outputs.exists == 'false'
@@ -229,6 +233,25 @@ jobs:
           echo "::error::Could not push the version bump to main"
           exit 1
 
+      # `gatecontrol-agent update` installs nothing without this signature (internal/update/sign): it says that this workflow, on
+      # main, after a push, built exactly these files under exactly these names.
+      - name: Sign the packages
+        id: sign
+        if: steps.check_tag.outputs.exists == 'false'
+        uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
+        with:
+          subject-path: |
+            dist/*.deb
+            dist/*.pkg.tar.zst
+            dist/*.rpm
+      - name: Would a computer take it?
+        if: steps.check_tag.outputs.exists == 'false'
+        env:
+          BUNDLE: ${{ steps.sign.outputs.bundle-path }}
+          NEW_VERSION: ${{ steps.bump.outputs.new }}
+        run: |
+          cp "$BUNDLE" dist/gatecontrol-agent.sigstore.json
+          go run ./scripts/checksig "$NEW_VERSION" dist
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: steps.check_tag.outputs.exists == 'false'
         with:
@@ -252,6 +275,7 @@ jobs:
             dist/aur/PKGBUILD
             dist/aur/gatecontrol-agent.install
             dist/SHA256SUMS
+            dist/gatecontrol-agent.sigstore.json
             dist/*.sha256
             dist/aur/*.sha256
           fail_on_unmatched_files: true

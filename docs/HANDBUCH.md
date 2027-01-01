@@ -6,7 +6,16 @@ SSH im Terminal von GateControl (mit tmux) und, wenn vorhanden, der Desktop übe
 
 ## 0. Alles in einer Zeile
 
-Mit einem GateControl, das `/agent.sh` ausliefert, genügt eine Zeile. Der Dialog **Fernzugriff › Gerät hinzufügen ›
+Füge diese Zeile am Rechner ein, mit der Adresse deines GateControl:
+
+```
+wget -qO- https://gate.example.org/agent.sh | sh
+```
+
+Sie installiert, was fehlt, und zeigt einen Code und einen QR-Code. Bestätige ihn in GateControl, fertig. Auf einem Rechner, der schon
+verbunden ist, aktualisiert sie den Agenten; Anmeldung und Freigaben bleiben.
+
+Lieber mit einem Code aus GateControl? Der Dialog **Fernzugriff › Gerät hinzufügen ›
 „Linux-Gerät mit Agent“** zeigt sie fertig mit Code an:
 
 ```
@@ -17,7 +26,35 @@ Sie installiert, was fehlt, löst den Code ein und gibt SSH für das Konto `gcwa
 Das Skript kommt vom eigenen GateControl und nennt die Prüfsumme des Agents selbst; ein ausgetauschtes Paket wird
 abgelehnt. Die Abschnitte 1 bis 3 beschreiben dieselben Schritte einzeln.
 
+### Aktualisieren
+
+```
+sudo gatecontrol-agent update
+```
+
+Das lädt die neueste Version, prüft ihre Signatur, installiert sie mit apt, pacman oder dnf und wartet, bis der Agent wieder läuft.
+`gatecontrol-agent update --check` sieht nur nach. Agenten ohne diesen Befehl aktualisierst du mit der Zeile oben.
+
+* **Die Verbindung bricht ab?** Das Update läuft weiter, auch wenn du über den Fernzugriff angemeldet bist. Rufe den Befehl noch einmal
+  auf, dann siehst du, wie weit es ist.
+* **Die neue Version startet nicht** oder verbindet sich nicht mehr mit GateControl, obwohl die alte verbunden war: Der Rechner kehrt von
+  selbst zur vorigen zurück.
+* **Kein Internet, kein Platz, falsche Signatur:** Es wird nichts geändert, und der Befehl sagt den Grund. Installiert gerade ein anderes
+  Programm etwas, wartet das Update bis zu fünf Minuten.
+**Aus GateControl:** Unter **Fernzugriff › Geräte** steht die Version und, wenn es eine neue gibt, der Knopf „Aktualisieren“. Dort lässt
+sich auch „Automatisch aktualisieren“ einschalten (Vorgabe: aus): nachts zwischen 3 und 5 Uhr nach der Uhr dieses Rechners, neue Versionen
+erst nach 3 Tagen, nie während einer Sitzung. Eine Version, die hier nicht lief, versucht er nachts nicht noch einmal. GateControl sagt
+dem Rechner nur, dass er nachsehen soll. Woher das Update kommt und was es ist, entscheidet der Rechner selbst.
+Möchtest du das an diesem Rechner nicht: `sudo gatecontrol-agent update --remote off`. Der Befehl `update` geht hier weiter.
+
+* **Mehr dazu** steht im Journal: `sudo journalctl -u gatecontrol-agent-update`.
+
 ## 1. Installieren
+
+Am einfachsten mit der Zeile aus Abschnitt 0.
+
+<details>
+<summary>Von Hand</summary>
 
 Die Pakete liegen auf der Seite **[Releases](https://github.com/CallMeTechie/gatecontrol-linux-agent/releases)** (alle Versionen, mit `SHA256SUMS`).
 Die folgenden Befehle laden immer die neueste Version:
@@ -30,6 +67,8 @@ Die folgenden Befehle laden immer die neueste Version:
 
 Eine bestimmte Version: auf der Release-Seite die Datei mit Versionsnummer nehmen, z. B.
 `gatecontrol-agent_1.0.0-1_arm64.deb`. Installiert ist: `gatecontrol-agent --version`.
+
+</details>
 
 Das Paket legt den Benutzer `gatecontrol` an, die Verzeichnisse `/etc/gatecontrol-agent` und
 `/var/lib/gatecontrol-agent`, den Dienst `gatecontrol-agent.service` (er startet erst nach der Einrichtung) und den
@@ -268,7 +307,7 @@ Exit-Codes der CLI: 0 ok, 1 Bedienfehler, 2 vom Server abgelehnt, 3 Netz, 4 nich
 ## 11. Claude Code
 
 Läuft Claude Code auf diesem Rechner, kann es in GateControl nachsehen, wenn du es erlaubst. Schalte den Zugang in
-GateControl beim Rechner unter **„Claude Code“** ein. Führe dann mit genau dem Konto, das du dort angibst, diesen Befehl aus:
+GateControl unter **Einstellungen › MCP-Zugang** beim Rechner ein. Führe dann mit genau dem Konto, das du dort angibst, diesen Befehl aus:
 
 ```
 claude mcp add --scope user gatecontrol -- gatecontrol-agent mcp

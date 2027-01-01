@@ -7,6 +7,7 @@
 //	sudo gatecontrol-agent share desktop
 //	sudo gatecontrol-agent status | code | requests
 //	sudo gatecontrol-agent allow <id> [--view] | deny <id>
+//	sudo gatecontrol-agent update [--check]
 //	sudo gatecontrol-agent unenroll
 //	gatecontrol-agent mcp          (started by Claude Code)
 //	gatecontrol-agent run          (the systemd service)
@@ -123,6 +124,8 @@ func (a *app) usage() string {
   sudo gatecontrol-agent confirm ask|code             (Standard ask: jede Anfrage am Gerät bestätigen)
   sudo gatecontrol-agent status [--json] | code | requests
   sudo gatecontrol-agent allow <id> [--view] | deny <id>
+  sudo gatecontrol-agent update [--check]             (neue Version installieren; --check: nur nachsehen)
+  sudo gatecontrol-agent update --remote on|off       (Updates aus GateControl erlauben oder nicht)
   sudo gatecontrol-agent wg-sync | unenroll
        gatecontrol-agent mcp                          (für Claude Code, das startet es selbst)
        gatecontrol-agent run | version | apply-ssh   (Dienst, Version, Root-Helfer für SSH)`,
@@ -140,6 +143,8 @@ func (a *app) usage() string {
   sudo gatecontrol-agent confirm ask|code             (default ask: confirm every request at the device)
   sudo gatecontrol-agent status [--json] | code | requests
   sudo gatecontrol-agent allow <id> [--view] | deny <id>
+  sudo gatecontrol-agent update [--check]             (install a new version; --check: only look)
+  sudo gatecontrol-agent update --remote on|off       (allow updates from GateControl or not)
   sudo gatecontrol-agent wg-sync | unenroll
        gatecontrol-agent mcp                          (for Claude Code, which starts it itself)
        gatecontrol-agent run | version | apply-ssh   (service, version, root helper for SSH)`)
@@ -180,6 +185,8 @@ func (a *app) main(ctx context.Context, args []string) error {
 		return a.applySSHHelper(ctx)
 	case "keep-ssh":
 		return a.keepSSH(ctx, prepare.Host())
+	case "update":
+		return a.update(ctx, rest, hostUpdating())
 	case "wg-sync":
 		return a.wgSync(ctx)
 	case "run":

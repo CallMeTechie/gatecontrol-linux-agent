@@ -108,7 +108,7 @@ func (hostSystem) CreateAccount(ctx context.Context, name string, sudo bool) err
 		shell = "/bin/sh"
 	}
 	run := func(prog string, args ...string) error {
-		cmd := exec.CommandContext(ctx, prog, args...) // #nosec G204 -- fixed programs, checked name
+		cmd := exec.CommandContext(ctx, prog, args...) // #nosec G204 G702 -- fixed programs, checked name
 		cmd.Stdout, cmd.Stderr = io.Discard, os.Stderr
 		return cmd.Run()
 	}

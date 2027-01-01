@@ -1,0 +1,22 @@
+[Unit]
+Description=GateControl agent: install a newer release (root helper)
+Documentation=https://github.com/CallMeTechie/gatecontrol-linux-agent/blob/main/docs/HANDBUCH.md
+
+[Service]
+# Started by "gatecontrol-agent update", or by gatecontrol-agent-update.path when the service asks. Takes nothing from anybody: it loads from the fixed releases of this project only, only
+# what is newer, and only what its release workflow signed. In a unit of its own it goes on when the connection breaks off.
+Type=exec
+ExecStart=/usr/lib/gatecontrol-agent/bin/update
+# /var/lib/gatecontrol-agent-update (root only): the packages on their way; /run/gatecontrol-agent-update: how far it is
+StateDirectory=gatecontrol-agent-update
+StateDirectoryMode=0700
+RuntimeDirectory=gatecontrol-agent-update
+RuntimeDirectoryMode=0755
+RuntimeDirectoryPreserve=yes
+UMask=0022
+# An installation that has begun is brought to an end, also when the computer is switched off meanwhile.
+KillMode=mixed
+TimeoutStopSec=15min
+LimitCORE=0
+# No sandbox: the package manager and the scripts of the packages run in here, and they may change anything.
+Environment=HOME=/root

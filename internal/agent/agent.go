@@ -19,6 +19,7 @@ import (
 	"github.com/CallMeTechie/gatecontrol-linux-agent/internal/detect"
 	"github.com/CallMeTechie/gatecontrol-linux-agent/internal/fw"
 	"github.com/CallMeTechie/gatecontrol-linux-agent/internal/sshhelper"
+	"github.com/CallMeTechie/gatecontrol-linux-agent/internal/update"
 	"github.com/CallMeTechie/gatecontrol-linux-agent/internal/version"
 	"github.com/CallMeTechie/gatecontrol-linux-agent/internal/wg"
 )
@@ -33,11 +34,12 @@ type Timing struct {
 	PluginRetry time.Duration
 	Check       time.Duration // the tunnel and the firewall
 	Look        time.Duration // how often the state of the tunnel is compared with what the plugin was told
+	Update      time.Duration // how often the progress of an update is looked at (0: never)
 }
 
 // DefaultTiming as in the contract.
 var DefaultTiming = Timing{Heartbeat: 60 * time.Second, ConfigCheck: 5 * time.Minute, RequestWait: 30 * time.Second,
-	RetryMin: time.Second, RetryMax: 5 * time.Minute, PluginRetry: time.Hour, Check: 30 * time.Second, Look: 3 * time.Second}
+	RetryMin: time.Second, RetryMax: 5 * time.Minute, PluginRetry: time.Hour, Check: 30 * time.Second, Look: 3 * time.Second, Update: 2 * time.Second}
 
 // unavailable: the plugin is missing, stopped or too old — keep the VPN, try again later.
 var unavailable = map[string]bool{"not_found": true, "not_running": true, "offline": true, "http_404": true, "http_503": true, "plugin_not_found": true}
@@ -57,6 +59,10 @@ type Agent struct {
 	Log    *slog.Logger
 	Timing Timing
 	Now    func() time.Time
+
+	// what the root part of an update reports, and the newest release (tests replace them)
+	Progress func() (*update.Progress, error)
+	Latest   func(context.Context) (string, error)
 
 	mu         sync.Mutex
 	cfg        *config.Agent
@@ -78,7 +84,8 @@ type Agent struct {
 	codeTimer  *time.Timer
 	net        netState
 	beat       chan struct{} // the state of the tunnel changed: tell the plugin now
-	sshAns     *SSHAnswer    // the ssh part of the last answer (keys, from, the switch in the plugin)
+	upd        updateState
+	sshAns     *SSHAnswer // the ssh part of the last answer (keys, from, the switch in the plugin)
 }
 
 // New makes the agent from what is on disk.
@@ -96,7 +103,9 @@ func New(store config.Store, a API, t Tunnel, f *fw.Firewall, sys *detect.System
 		return nil, err
 	}
 	return &Agent{Store: store, API: a, Tunnel: t, FW: f, Sys: sys, Log: log, Timing: DefaultTiming, Now: time.Now,
-		cfg: cfg, wgc: w, st: st, waiting: map[string]pending{}, shareMode: cfg.ShareMode, push: "starting", beat: make(chan struct{}, 1)}, nil
+		cfg: cfg, wgc: w, st: st, waiting: map[string]pending{}, shareMode: cfg.ShareMode, push: "starting", beat: make(chan struct{}, 1),
+		Progress: func() (*update.Progress, error) { return update.ReadProgress(update.ProgressFile()) },
+		Latest:   func(ctx context.Context) (string, error) { return update.Latest(ctx, update.Client(), update.Releases) }}, nil
 }
 
 func (a *Agent) now() time.Time { return a.Now() }
@@ -117,6 +126,7 @@ func (a *Agent) Run(ctx context.Context) error {
 	start(a.pushLoop)
 	start(a.configLoop)
 	start(a.claudeLoop)
+	start(a.updateLoop)
 	start(func(ctx context.Context) {
 		if err := ctl.Serve(ctx, a.Store.P.Socket(), a.handle); err != nil {
 			a.Log.Error("control socket failed", "err", err)
@@ -298,7 +308,7 @@ func (a *Agent) detectNow(ctx context.Context) {
 func (a *Agent) body(withName bool) Register {
 	a.mu.Lock()
 	defer a.mu.Unlock()
-	r := Register{Platform: "linux", AppVersion: version.Version, OS: a.Sys.OSOf(), SSH: a.reports, Desktop: a.desk, VPN: a.vpnInfoLocked()}
+	r := Register{Platform: "linux", AppVersion: version.Version, OS: a.Sys.OSOf(), SSH: a.reports, Desktop: a.desk, VPN: a.vpnInfoLocked(), Update: a.updateInfoLocked()}
 	if withName {
 		r.Name = a.cfg.Name
 	} else {
@@ -338,6 +348,7 @@ func (a *Agent) register(ctx context.Context) error {
 		a.Log.Error("firewall not set up", "err", err)
 	}
 	a.syncWant()
+	a.noteUpdate(ans.Host.Update)
 	a.restoreRules(ctx)
 	a.refreshCode(ctx)
 	return nil
@@ -427,6 +438,7 @@ func (a *Agent) heartbeat(ctx context.Context) error {
 	}
 	// a new key (GateControl changes its key) or the switch: the helper writes the line
 	a.syncWant()
+	a.noteUpdate(ans.Update)
 	if err := a.deliverShare(ctx, false); err != nil {
 		a.Log.Warn("share mode not delivered — trying again", "code", api.CodeOf(err), "err", err)
 	}
@@ -614,6 +626,8 @@ func (a *Agent) onSignal(ctx context.Context, s Signal) {
 		a.openRule(ctx, s.SessionKey, s.Allow, s.Port, s.Until)
 	case "remote.firewall.close":
 		a.closeRule(ctx, s.SessionKey, true)
+	case "remote.update":
+		a.tellNow() // what is wanted stands in the answer to the report
 	case "remote.code.void":
 		a.refreshCode(ctx)
 	}

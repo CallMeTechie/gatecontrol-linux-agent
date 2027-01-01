@@ -1,0 +1,12 @@
+[Unit]
+Description=GateControl agent: look for an update when the service asks (root helper)
+Documentation=https://github.com/CallMeTechie/gatecontrol-linux-agent/blob/main/docs/HANDBUCH.md
+
+[Path]
+# The service (account gatecontrol, no root) writes this flag when somebody presses the button in Fernzugriff, or at night. It can
+# say no more than "look now" or "look, it is the nightly one"; the helper removes it first.
+PathExists=/var/lib/gatecontrol-agent/update.apply
+Unit=gatecontrol-agent-update.service
+
+[Install]
+WantedBy=multi-user.target
