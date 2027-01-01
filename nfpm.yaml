@@ -116,3 +116,7 @@ scripts:
   postinstall: ./packaging/scripts/postinstall.sh
   preremove: ./packaging/scripts/preremove.sh
   postremove: ./packaging/scripts/postremove.sh
+# pacman has a script of its own for an update; without it the service would go on with the old version until the next start
+archlinux:
+  scripts:
+    postupgrade: ./packaging/scripts/postinstall.sh
