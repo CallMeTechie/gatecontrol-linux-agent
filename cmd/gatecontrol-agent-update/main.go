@@ -62,13 +62,16 @@ func run(log *slog.Logger) error {
 	if asked && !byRoot {
 		u.Auto = auto
 		if _, err := os.Lstat(paths.UpdateOff()); err == nil {
+			// (not a failure of this unit: the person wanted it so)
 			u.Refuse(update.ErrOff)
-			return errors.New(update.ErrOff)
+			log.Info("asked by the service, but that is switched off here (gatecontrol-agent update --remote on)")
+			return nil
 		}
 		if u.TooOften() {
 			u.Refuse(update.ErrTooOften)
+			log.Warn("asked by the service too often, not listening to it for an hour")
 			pause(ctx, u)
-			return errors.New(update.ErrTooOften)
+			return nil
 		}
 	}
 	if p := u.Update(ctx); p.State == update.Failed {

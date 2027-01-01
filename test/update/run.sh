@@ -4,7 +4,9 @@
 #   sudo test/update/run.sh <base image> <dir of packages.sh>
 #
 # Needs root, docker, go, openssl and WireGuard in the kernel. What is not real: the release page and the signature (packages.sh).
-# shellcheck disable=SC2016 # texts for the shell in the container
+#   GC_TEST_NO_WG=1    a kernel without WireGuard: everything but the tunnel
+#   GC_TEST_EXTRA_CA   another CA for the containers (a proxy); GC_TEST_DOCKER_BUILD more arguments
+# shellcheck disable=SC2016,SC2086 # texts for the shell in the container; lists of arguments
 set -euo pipefail
 base=$1 packages=$2
 root=$(cd "$(dirname "$0")/../.." && pwd)
@@ -39,7 +41,7 @@ until_ok() {
 }
 booted() { case $(in_box systemctl is-system-running 2>/dev/null) in running | degraded) true ;; *) false ;; esac; }
 has() { [ "$(in_box gatecontrol-agent version)" = "gatecontrol-agent $1" ]; }
-connected() { in_box gatecontrol-agent status --json | grep '"registered": *true' >/dev/null && in_box ping -c 1 -W 2 10.98.0.1; }
+connected() { in_box gatecontrol-agent status --json | grep '"registered": *true' >/dev/null && { [ -n "${GC_TEST_NO_WG:-}" ] || in_box ping -c 1 -W 2 10.98.0.1; }; }
 # what may not change
 mine() { sh_box 'cd / && sha256sum var/lib/gatecontrol-agent/token etc/gatecontrol-agent/agent.json'; }
 # update <exit code> <what it has to say>
@@ -54,16 +56,16 @@ update() {
 openssl req -x509 -newkey rsa:2048 -nodes -days 2 -subj '/CN=gate.example.test' -addext 'subjectAltName=DNS:gate.example.test' \
   -keyout "$work/key.pem" -out "$work/cert.pem" 2>/dev/null
 (cd "$root" && go build -o "$work/" ./scripts/bootmock ./scripts/releasemock)
-"$work/bootmock" ":$port" "$port" "$work/cert.pem" "$work/key.pem" >"$work/mock.log" 2>&1 & mock=$!
+BOOTMOCK_NO_WG=${GC_TEST_NO_WG:-} "$work/bootmock" ":$port" "$port" "$work/cert.pem" "$work/key.pem" >"$work/mock.log" 2>&1 & mock=$!
 "$work/releasemock" ":$((port + 1))" "$work/cert.pem" "$work/key.pem" "$packages" >"$work/page.log" 2>&1 & page=$!
 until_ok 20 'GateControl runs' grep ready "$work/mock.log"
 until_ok 20 'the release page runs' grep ready "$work/page.log"
 mkdir "$work/build"
 cp "$root"/test/setup/{Dockerfile,prepare.sh,page.sh,own-sshd.sh} "$work/build/"
-cp "$work/cert.pem" "$work/build/ca.crt"; : >"$work/build/extra-ca.crt"
+cp "$work/cert.pem" "$work/build/ca.crt"; : >"$work/build/extra-ca.crt"; [ -z "${GC_TEST_EXTRA_CA:-}" ] || cp "$GC_TEST_EXTRA_CA" "$work/build/extra-ca.crt"
 case $base in debian* | ubuntu*) kind=deb ;; fedora*) kind=rpm ;; *) kind=pkg.tar.zst ;; esac
 cp "$packages"/97.0.0/*."$kind" "$work/build/package.$kind"
-docker build -q --build-arg "BASE=$base" -t "$box" "$work/build" >/dev/null
+docker build -q ${GC_TEST_DOCKER_BUILD:-} --build-arg "BASE=$base" -t "$box" "$work/build" >/dev/null
 docker run -d --name "$box" --hostname appserver --privileged --cgroupns=private --tmpfs /run --tmpfs /run/lock --tmpfs /tmp \
   --add-host gate.example.test:host-gateway --add-host vpn.example.test:host-gateway "$box" >/dev/null
 until_ok 90 'the computer runs' booted
@@ -129,7 +131,7 @@ has 98.0.0 || fail 'it was installed'
 say 'the service asks: no root, no address, only a flag'
 ask() { docker exec -u gatecontrol "$box" sh -c "$1"; }
 state() { in_box cat /run/gatecontrol-agent-update/progress.json; }
-asked() { ! in_box test -e /var/lib/gatecontrol-agent/update.apply && in_box sh -c '[ "$(systemctl show -p ActiveState --value gatecontrol-agent-update.service)" = inactive ]' && state | grep "$1" >/dev/null; }
+asked() { ! in_box test -e /var/lib/gatecontrol-agent/update.apply && ! in_box systemctl is-active --quiet gatecontrol-agent-update.service && state | grep "$1" >/dev/null; }
 echo 98.0.0 >"$packages/latest"
 before=$(state)
 ask 'echo now >/var/lib/gatecontrol-agent/update.apply'
@@ -151,9 +153,12 @@ say 'switched off at the computer: the service is not listened to, root still is
 in_box gatecontrol-agent update --remote off
 ask 'echo now >/var/lib/gatecontrol-agent/update.apply'
 until_ok 30 'refused' asked '"code":"off"'
+! in_box systemctl is-failed --quiet gatecontrol-agent-update.service || fail 'what the person wanted counts as a failure'
 echo 98.0.0 >"$packages/latest"
 update 0 'Es gibt nichts Neues.'
+in_box systemctl stop gatecontrol-agent-update.path
 in_box gatecontrol-agent update --remote on
+in_box systemctl is-active --quiet gatecontrol-agent-update.path || fail 'switched on, and the service is not heard'
 
 say 'a pipe instead of the flag, held open: nothing hangs'
 ask 'mkfifo /var/lib/gatecontrol-agent/update.apply; exec 3<>/var/lib/gatecontrol-agent/update.apply; sleep 20' & sleep 2

@@ -20,6 +20,7 @@ type unit struct {
 	next    []*update.Progress // of the unit that is started
 	on      bool
 	started int
+	listens int
 	latest  string
 	err     error
 }
@@ -36,6 +37,7 @@ func (u *unit) sys() *updating {
 			return nil
 		},
 		active: func(context.Context) bool { return u.on },
+		listen: func(context.Context) error { u.listens++; return nil },
 		read: func() (*update.Progress, error) {
 			if !u.on || len(u.reports) == 0 {
 				return &update.Progress{V: 1, Run: "old", State: update.Done, From: "1.6.0", To: "1.7.0"}, nil
@@ -134,15 +136,16 @@ func TestUpdateSaysWhy(t *testing.T) {
 func TestUpdateRemote(t *testing.T) {
 	var out bytes.Buffer
 	a := &app{out: &out, errw: &out, lang: "de", uid: 0, store: config.Store{P: config.Paths{Etc: t.TempDir()}}}
+	u := &unit{}
 	do := func(uid int, args ...string) int {
 		a.uid = uid
-		return a.exitCode(a.update(context.Background(), args, (&unit{}).sys()))
+		return a.exitCode(a.update(context.Background(), args, u.sys()))
 	}
 	is := func() bool { _, err := os.Stat(a.store.P.UpdateOff()); return err == nil }
 	if do(1000, "--remote", "off") == 0 || is() {
 		t.Error("goes without root")
 	}
-	if do(0, "--remote", "off") != 0 || !is() || do(0, "--remote", "on") != 0 || is() || do(0, "--remote", "on") != 0 {
+	if do(0, "--remote", "off") != 0 || !is() || do(0, "--remote", "on") != 0 || is() || u.listens != 1 || do(0, "--remote", "on") != 0 {
 		t.Error(out.String())
 	}
 	if do(0, "--remote", "maybe") != exitUsage || do(0, "--remote", "off", "--check") != exitUsage {

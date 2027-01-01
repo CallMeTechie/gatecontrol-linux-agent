@@ -18,11 +18,13 @@ import (
 
 // updating is what the command needs of the system (tests replace it).
 type updating struct {
-	latest   func(context.Context) (string, error)
-	start    func(context.Context) error
-	active   func(context.Context) bool
-	read     func() (*update.Progress, error)
-	tick     time.Duration
+	latest func(context.Context) (string, error)
+	start  func(context.Context) error
+	active func(context.Context) bool
+	read   func() (*update.Progress, error)
+	tick   time.Duration
+	// listen: systemd may have given up on the orders of the service in the meantime
+	listen   func(context.Context) error
 	patience time.Duration // until the unit has to have said something
 }
 
@@ -46,6 +48,11 @@ func hostUpdating() *updating {
 			return s == "active\n" || s == "activating\n" || s == "deactivating\n" || s == "reloading\n"
 		},
 		read: func() (*update.Progress, error) { return update.ReadProgress(update.ProgressFile()) },
+		listen: func(ctx context.Context) error {
+			const path = "gatecontrol-agent-update.path"
+			_ = exec.CommandContext(ctx, "systemctl", "reset-failed", path).Run()
+			return exec.CommandContext(ctx, "systemctl", "start", path).Run()
+		},
 		tick: 300 * time.Millisecond, patience: 45 * time.Second,
 	}
 }
@@ -67,7 +74,7 @@ func (a *app) update(ctx context.Context, args []string, sys *updating) error {
 		return err
 	}
 	if *remote != "" {
-		return a.updateRemote(*remote == "on")
+		return a.updateRemote(ctx, *remote == "on", sys)
 	}
 	if sys.active(ctx) {
 		fmt.Fprintln(a.out, a.t("Ein Update läuft schon. Hier siehst du, wie weit es ist.", "An update is running already. This is how far it is."))
@@ -95,11 +102,14 @@ func (a *app) update(ctx context.Context, args []string, sys *updating) error {
 }
 
 // updateRemote: may GateControl ask this computer to look for an update? Only root decides, and the root part looks itself.
-func (a *app) updateRemote(on bool) error {
+func (a *app) updateRemote(ctx context.Context, on bool, sys *updating) error {
 	f := a.store.P.UpdateOff()
 	if on {
 		if err := os.Remove(f); err != nil && !errors.Is(err, os.ErrNotExist) {
 			return fail(exitUsage, err.Error())
+		}
+		if err := sys.listen(ctx); err != nil {
+			return fail(exitDaemon, "gatecontrol-agent-update.path: "+err.Error())
 		}
 		fmt.Fprintln(a.out, a.t("GateControl darf diesen Rechner bitten, nach einem Update zu sehen.", "GateControl may ask this computer to look for an update."))
 		return nil
