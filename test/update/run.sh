@@ -86,7 +86,7 @@ in_box umount /var/lib/gatecontrol-agent-update
 has 97.0.0 || fail 'not 97.0.0 any more'
 
 case $kind in
-  deb) lock='perl -MFcntl -e '\''open($f, ">>", "/var/lib/dpkg/lock-frontend") or die; fcntl($f, F_SETLK, pack("s s x4 q q i x4", F_WRLCK, 0, 0, 0, 0)) or die; sleep 600'\''' ;;
+  deb) lock='perl -MFcntl -e '\''open($f, ">>", "/var/lib/dpkg/lock-frontend") or die; fcntl($f, F_SETLK, my $l = pack("s s x4 q q i x4", F_WRLCK, 0, 0, 0, 0)) or die; sleep 600'\''' ;;
   pkg.tar.zst) lock='touch /var/lib/pacman/db.lck; sleep 600; rm /var/lib/pacman/db.lck' ;;
   *) lock='' ;;
 esac
