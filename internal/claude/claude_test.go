@@ -12,6 +12,7 @@ import (
 	"net"
 	"net/http"
 	"net/http/httptest"
+	"net/netip"
 	"net/url"
 	"os"
 	"path/filepath"
@@ -33,6 +34,7 @@ type gate struct {
 	refuse string       // code of the token endpoint
 	pause  string       // Retry-After of a 429 there
 	ahead  atomic.Int64 // how far the clock of the hub is ahead
+	from   atomic.Value
 
 	mu     sync.Mutex
 	tokens int
@@ -98,15 +100,23 @@ func (g *gate) port() string { u, _ := url.Parse(g.srv.URL); return u.Port() }
 
 // hub under a name this computer does not know, at 127.0.0.1.
 func (g *gate) hub(name string) *Hub {
-	h, err := NewHub("https://"+name+":"+g.port(), "127.0.0.1", "gc_device", "f")
+	h, err := NewHub("https://"+name+":"+g.port(), "127.0.0.1", "gc_device", "f", g.own)
 	if err != nil {
 		g.t.Fatal(err)
 	}
 	h.now = func() time.Time { return time.Now().Add(time.Duration(g.ahead.Load())) }
 	pool := x509.NewCertPool()
 	pool.AddCert(g.srv.Certificate())
-	h.stream.Transport.(*http.Transport).TLSClientConfig.RootCAs = pool
+	h.stream.Transport.(*ownAddress).config.RootCAs = pool
 	return h
+}
+
+// own address of the computer: 127.0.0.1 unless the test says something else.
+func (g *gate) own() netip.Addr {
+	if a, ok := g.from.Load().(netip.Addr); ok {
+		return a
+	}
+	return netip.Addr{}
 }
 
 func (g *gate) later(d time.Duration) { g.ahead.Add(int64(d)) }
@@ -362,7 +372,7 @@ func TestOnlyToTheRightCertificate(t *testing.T) {
 	g := newGate(t)
 	for name, h := range map[string]*Hub{"another name": g.hub("gate.example.org"), "an unknown one": func() *Hub {
 		h := g.hub("example.com")
-		h.stream.Transport.(*http.Transport).TLSClientConfig = &tls.Config{MinVersion: tls.VersionTLS12, ServerName: "example.com"}
+		h.stream.Transport.(*ownAddress).config = &tls.Config{MinVersion: tls.VersionTLS12, ServerName: "example.com"}
 		return h
 	}()} {
 		c := start(t, serve(t, h, 1000))
@@ -374,7 +384,7 @@ func TestOnlyToTheRightCertificate(t *testing.T) {
 	if len(g.seen) != 0 {
 		t.Error("something was sent")
 	}
-	if _, err := NewHub("https://gate.example.org", "", "t", "f"); err == nil {
+	if _, err := NewHub("https://gate.example.org", "", "t", "f", nil); err == nil {
 		t.Error("without the address in the VPN it would go through the internet")
 	}
 }
