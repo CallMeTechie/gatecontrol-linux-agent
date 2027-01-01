@@ -39,7 +39,7 @@ until_ok() {
 }
 booted() { case $(in_box systemctl is-system-running 2>/dev/null) in running | degraded) true ;; *) false ;; esac; }
 has() { [ "$(in_box gatecontrol-agent version)" = "gatecontrol-agent $1" ]; }
-connected() { in_box gatecontrol-agent status --json | grep -q '"registered": *true' && in_box ping -c 1 -W 2 10.98.0.1; }
+connected() { in_box gatecontrol-agent status --json | grep '"registered": *true' >/dev/null && in_box ping -c 1 -W 2 10.98.0.1; }
 # what may not change
 mine() { sh_box 'cd / && sha256sum var/lib/gatecontrol-agent/token etc/gatecontrol-agent/agent.json'; }
 # update <exit code> <what it has to say>
@@ -117,7 +117,7 @@ update 2 '98.0.0 läuft wieder.'
 has 98.0.0 || fail 'it did not return'
 until_ok 30 'connected' connected
 mine | diff "$work/before" - || fail 'the sign-in or the shares changed'
-in_box journalctl --no-pager -o cat -u gatecontrol-agent-update | grep -q 'this version is broken' || fail 'the reason is not where the person is sent'
+in_box journalctl --no-pager -o cat -u gatecontrol-agent-update | grep 'this version is broken' >/dev/null || fail 'the reason is not where the person is sent'
 
 say 'the package is not the one that was signed'
 mv "$packages/99.0.0" "$packages/99.9.9"; mkdir "$packages/99.0.0"
@@ -129,7 +129,7 @@ has 98.0.0 || fail 'it was installed'
 say 'the service asks: no root, no address, only a flag'
 ask() { docker exec -u gatecontrol "$box" sh -c "$1"; }
 state() { in_box cat /run/gatecontrol-agent-update/progress.json; }
-asked() { ! in_box test -e /var/lib/gatecontrol-agent/update.apply && in_box sh -c '[ "$(systemctl show -p ActiveState --value gatecontrol-agent-update.service)" = inactive ]' && state | grep -q "$1"; }
+asked() { ! in_box test -e /var/lib/gatecontrol-agent/update.apply && in_box sh -c '[ "$(systemctl show -p ActiveState --value gatecontrol-agent-update.service)" = inactive ]' && state | grep "$1" >/dev/null; }
 echo 98.0.0 >"$packages/latest"
 before=$(state)
 ask 'echo now >/var/lib/gatecontrol-agent/update.apply'
