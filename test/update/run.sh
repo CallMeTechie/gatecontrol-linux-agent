@@ -146,4 +146,23 @@ ask 'echo auto >/var/lib/gatecontrol-agent/update.apply'
 sleep 2
 until_ok 30 '99.0.0 is not tried again' asked '"state":"none"'
 has 98.0.0 || fail 'it was tried again'
+
+say 'switched off at the computer: the service is not listened to, root still is'
+in_box gatecontrol-agent update --remote off
+ask 'echo now >/var/lib/gatecontrol-agent/update.apply'
+until_ok 30 'refused' asked '"code":"off"'
+echo 98.0.0 >"$packages/latest"
+update 0 'Es gibt nichts Neues.'
+in_box gatecontrol-agent update --remote on
+
+say 'a pipe instead of the flag, held open: nothing hangs'
+ask 'mkfifo /var/lib/gatecontrol-agent/update.apply; exec 3<>/var/lib/gatecontrol-agent/update.apply; sleep 20' & sleep 2
+update 0 'Es gibt nichts Neues.'
+wait $! || true
+
+say 'a service gone wild: it is not listened to for an hour, root goes on as if nothing was'
+for _ in 1 2 3 4 5 6 7 8 9 10; do ask 'echo now >/var/lib/gatecontrol-agent/update.apply'; sleep 3; done
+[ "$(in_box systemctl show -p ActiveState --value gatecontrol-agent-update.path)" = inactive ] || fail 'the orders are not paused'
+in_box systemctl is-active --quiet gatecontrol-agent-update-again.timer || fail 'they would never come back'
+update 0 'Es gibt nichts Neues.'
 say "ok: $base"

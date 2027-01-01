@@ -61,6 +61,9 @@ func (p Paths) SSHAccounts() string { return filepath.Join(p.Etc, "ssh-accounts"
 // SetupFile is the rest of a set-up that was cut off after signing in (root only).
 func (p Paths) SetupFile() string { return filepath.Join(p.Etc, "setup.json") }
 
+// UpdateOff switches off that GateControl can ask for an update (only root writes it: sudo gatecontrol-agent update --remote off).
+func (p Paths) UpdateOff() string { return filepath.Join(p.Etc, "update-remote-off") }
+
 // UpdateApply is the flag of the service for gatecontrol-agent-update.path.
 func (p Paths) UpdateApply() string { return filepath.Join(p.State, "update.apply") }
 

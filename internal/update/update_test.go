@@ -16,6 +16,7 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"syscall"
 	"testing"
 	"time"
 )
@@ -433,7 +434,17 @@ func TestOrders(t *testing.T) {
 		"night":     {func() error { return Ask(f, true) }, true},
 		"something": {func() error { return os.WriteFile(f, []byte("auto\nhttps://example.org/evil.deb"), 0o600) }, false},
 		"a link":    {func() error { return os.Symlink(secret, f) }, false},
-		"a folder":  {func() error { return os.MkdirAll(filepath.Join(f, "x"), 0o700) }, false},
+		"a pipe that somebody holds open": {func() error {
+			if err := syscall.Mkfifo(f, 0o600); err != nil {
+				return err
+			}
+			w, err := os.OpenFile(f, os.O_RDWR, 0)
+			if err == nil {
+				t.Cleanup(func() { _ = w.Close() })
+			}
+			return err
+		}, false},
+		"a folder": {func() error { return os.MkdirAll(filepath.Join(f, "x"), 0o700) }, false},
 	} {
 		if err := x.make(); err != nil {
 			t.Fatal(err)
@@ -447,6 +458,13 @@ func TestOrders(t *testing.T) {
 	}
 	if _, err := os.Stat(secret); err != nil {
 		t.Error("the target of the link went")
+	}
+	run := filepath.Join(t.TempDir(), "run")
+	if TakeRoot(run) {
+		t.Error("root did not ask")
+	}
+	if err := AskRoot(run); err != nil || !TakeRoot(run) || TakeRoot(run) {
+		t.Error("root asked once", err)
 	}
 	u := newBox(t).updater()
 	for i := 0; i < mostAsked; i++ {

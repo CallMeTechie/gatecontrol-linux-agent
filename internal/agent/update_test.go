@@ -82,6 +82,15 @@ func TestOrderOfFernzugriff(t *testing.T) {
 	if order(t, a) != "now" {
 		t.Fatal("one that was lost blocks every other")
 	}
+	// switched off by the person at the computer
+	if err := os.WriteFile(a.Store.P.UpdateOff(), nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	a.noteUpdate(&UpdateAnswer{Ask: "u_5"})
+	if u := a.body(false).Update; order(t, a) != "" || u.Can || !u.Off {
+		t.Fatal("switched off, and it asks", u)
+	}
+	_ = os.Remove(a.Store.P.UpdateOff())
 	// without the root part, or with a build of somebody's own, there is no button
 	version.Version = "0.0.0-dev"
 	a.noteUpdate(&UpdateAnswer{Ask: "u_4"})

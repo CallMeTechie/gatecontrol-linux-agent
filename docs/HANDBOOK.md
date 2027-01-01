@@ -45,6 +45,7 @@ It downloads the newest version, checks its signature, installs it with apt, pac
 can be switched on there as well (off by default): between 3 and 5 at night by the clock of this computer, new versions only after 3 days,
 never during a session. A version that did not run here is not tried again at night. GateControl only tells the computer to look. Where the
 update comes from and what it is, the computer decides itself.
+If you do not want that on this computer: `sudo gatecontrol-agent update --remote off`. The command `update` still works here.
 
 * **More** is in the journal: `sudo journalctl -u gatecontrol-agent-update`.
 

@@ -45,6 +45,7 @@ Das lädt die neueste Version, prüft ihre Signatur, installiert sie mit apt, pa
 sich auch „Automatisch aktualisieren“ einschalten (Vorgabe: aus): nachts zwischen 3 und 5 Uhr nach der Uhr dieses Rechners, neue Versionen
 erst nach 3 Tagen, nie während einer Sitzung. Eine Version, die hier nicht lief, versucht er nachts nicht noch einmal. GateControl sagt
 dem Rechner nur, dass er nachsehen soll. Woher das Update kommt und was es ist, entscheidet der Rechner selbst.
+Möchtest du das an diesem Rechner nicht: `sudo gatecontrol-agent update --remote off`. Der Befehl `update` geht hier weiter.
 
 * **Mehr dazu** steht im Journal: `sudo journalctl -u gatecontrol-agent-update`.
 

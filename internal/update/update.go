@@ -92,6 +92,7 @@ const (
 	ErrStart       = "start"        // the new version does not start
 	ErrLink        = "link"         // the new version does not reach GateControl, the old one did
 	ErrBack        = "back"         // … and going back failed too
+	ErrOff         = "off"          // switched off at this computer for GateControl
 	ErrTooOften    = "too_often"    // the service asked again and again
 	ErrStopped     = "stopped"      // the computer shuts down
 	ErrInternal    = "internal"

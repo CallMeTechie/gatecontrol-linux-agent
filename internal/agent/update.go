@@ -16,6 +16,7 @@ import (
 type UpdateInfo struct {
 	// Can: the root part is there and takes orders.
 	Can    bool   `json:"can"`
+	Off    bool   `json:"off,omitempty"`    // switched off at this computer (sudo gatecontrol-agent update --remote off)
 	Latest string `json:"latest,omitempty"` // the newest release, as this computer sees it
 	Looked string `json:"looked,omitempty"` // when (RFC 3339)
 	// Ask, Look: the last order of each kind that arrived here.
@@ -56,11 +57,17 @@ var orderRE = regexp.MustCompile(`^[A-Za-z0-9_-]{1,64}$`)
 
 func (a *Agent) canUpdate() bool {
 	_, err := os.Stat(filepath.Join(a.Sys.Root, "/usr/lib/systemd/system/gatecontrol-agent-update.path"))
-	return err == nil && update.ValidVersion(version.Version)
+	return err == nil && update.ValidVersion(version.Version) && !a.updatesOff()
+}
+
+// updatesOff: the person at the computer does not want orders from GateControl (the root part looks for itself).
+func (a *Agent) updatesOff() bool {
+	_, err := os.Lstat(a.Store.P.UpdateOff())
+	return err == nil
 }
 
 func (a *Agent) updateInfoLocked() *UpdateInfo {
-	i := &UpdateInfo{Can: a.canUpdate(), Latest: a.upd.latest, Ask: a.st.UpdateAsk, Look: a.st.UpdateLook}
+	i := &UpdateInfo{Can: a.canUpdate(), Off: a.updatesOff(), Latest: a.upd.latest, Ask: a.st.UpdateAsk, Look: a.st.UpdateLook}
 	if !a.upd.looked.IsZero() {
 		i.Looked = a.upd.looked.UTC().Format(time.RFC3339)
 	}

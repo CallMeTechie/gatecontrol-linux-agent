@@ -11,7 +11,6 @@ import (
 	"os"
 	"os/signal"
 	"syscall"
-	"time"
 
 	"github.com/CallMeTechie/gatecontrol-linux-agent/internal/config"
 	"github.com/CallMeTechie/gatecontrol-linux-agent/internal/logx"
@@ -54,24 +53,39 @@ func run(log *slog.Logger) error {
 			log.Warn("the progress cannot be written", "err", err)
 		}
 	}
-	asked, auto, err := update.TakeOrder(config.DefaultPaths().UpdateApply())
+	paths := config.DefaultPaths()
+	byRoot := update.TakeRoot(update.RunDir)
+	asked, auto, err := update.TakeOrder(paths.UpdateApply())
 	if err != nil {
 		return err
 	}
-	u.Auto = auto
-	if asked && u.TooOften() {
-		u.Refuse(update.ErrTooOften)
-		// (so that systemd does not start this unit again at once)
-		select {
-		case <-ctx.Done():
-		case <-time.After(time.Minute):
+	if asked && !byRoot {
+		u.Auto = auto
+		if _, err := os.Lstat(paths.UpdateOff()); err == nil {
+			u.Refuse(update.ErrOff)
+			return errors.New(update.ErrOff)
 		}
-		return errors.New(update.ErrTooOften)
+		if u.TooOften() {
+			u.Refuse(update.ErrTooOften)
+			pause(ctx, u)
+			return errors.New(update.ErrTooOften)
+		}
 	}
 	if p := u.Update(ctx); p.State == update.Failed {
 		return errors.New(p.Code)
 	}
 	return nil
+}
+
+// pause: a service gone wild is not listened to for an hour. This unit ends at once, so that root can still use it.
+func pause(ctx context.Context, u *update.Updater) {
+	const path = "gatecontrol-agent-update.path"
+	if out, err := u.Run(ctx, "systemd-run", "--collect", "--on-active=1h", "--unit=gatecontrol-agent-update-again", "systemctl", "start", path); err != nil {
+		u.Log.Warn("orders of the service stay off until the next start of the computer", "err", err, "said", out)
+	}
+	if out, err := u.Run(ctx, "systemctl", "stop", path); err != nil {
+		u.Log.Error("orders of the service cannot be paused", "err", err, "said", out)
+	}
 }
 
 // own: the directory is root's alone. What lies in it is installed.

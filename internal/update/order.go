@@ -39,6 +39,17 @@ func Ask(path string, auto bool) error {
 	return config.WriteFileAtomic(path, []byte(what+"\n"), 0o600)
 }
 
+// AskRoot says that root asked on the command line: that goes before everything the service wants. dir: RunDir.
+func AskRoot(dir string) error {
+	if err := os.MkdirAll(dir, 0o755); err != nil { // #nosec G301 -- everybody may read the progress
+		return err
+	}
+	return os.WriteFile(filepath.Join(dir, "root"), nil, 0o600)
+}
+
+// TakeRoot: did root ask? Once.
+func TakeRoot(dir string) bool { return os.Remove(filepath.Join(dir, "root")) == nil }
+
 // TakeOrder removes the flag and says what it was: asked false when there was none (the command line started the unit).
 func TakeOrder(path string) (asked, auto bool, err error) {
 	f, err := os.OpenFile(path, os.O_RDONLY|syscall.O_NOFOLLOW|syscall.O_NONBLOCK, 0) // #nosec G304 -- a fixed path
@@ -47,7 +58,10 @@ func TakeOrder(path string) (asked, auto bool, err error) {
 	}
 	var b []byte
 	if err == nil {
-		b, _ = io.ReadAll(io.LimitReader(f, 16))
+		// (only a plain file: reading a pipe somebody holds open would never end)
+		if fi, serr := f.Stat(); serr == nil && fi.Mode().IsRegular() {
+			b, _ = io.ReadAll(io.LimitReader(f, 16))
+		}
 		_ = f.Close()
 	}
 	// (whatever it is: it has to go, or systemd starts the unit again and again)
