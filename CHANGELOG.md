@@ -4,6 +4,15 @@ Releases entstehen automatisch beim Merge auf `main` (`.github/workflows/release
 `[Unreleased]` wird dabei zur Version. · Releases are made automatically on a merge to `main`; the
 `[Unreleased]` section then becomes the version.
 
+## [Unreleased]
+
+* **Aktualisieren mit einem Befehl:** `sudo gatecontrol-agent update` holt die neueste Version, prüft ihre Signatur und installiert sie mit
+  apt, pacman oder dnf. Anmeldung und Freigaben bleiben. Das Update läuft weiter, wenn die Verbindung abbricht, und kehrt zur vorigen
+  Version zurück, wenn die neue nicht startet. `gatecontrol-agent update --check` sieht nur nach.
+* Releases sind ab dieser Version signiert (GitHub-Attestierung, `docs/RELEASE.md`).
+* · `sudo gatecontrol-agent update` installs the newest version: signed, going on when the connection breaks off, and back to the version
+  before when the new one does not start. Releases are signed from this version on.
+
 ## [1.5.0] — 2026-12-31
 
 * **Am Handy bestätigen statt abtippen.** Die Einrichtungsseite zeigt jetzt einen Code und einen QR-Code. Du bestätigst in GateControl, dort

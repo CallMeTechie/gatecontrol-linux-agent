@@ -1,0 +1,85 @@
+// Command gatecontrol-agent-update (/usr/lib/gatecontrol-agent/bin/update) is the root part of an update of the agent. Only
+// gatecontrol-agent-update.service starts it; it takes no arguments. It is a program of its own, so that what checking signatures
+// needs is not part of the service that runs all the time.
+package main
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"log/slog"
+	"os"
+	"os/signal"
+	"syscall"
+
+	"github.com/CallMeTechie/gatecontrol-linux-agent/internal/logx"
+	"github.com/CallMeTechie/gatecontrol-linux-agent/internal/update"
+)
+
+const dir = "/var/lib/gatecontrol-agent-update"
+
+func main() {
+	if len(os.Args) > 1 || os.Getuid() != 0 {
+		fmt.Fprintln(os.Stderr, "gatecontrol-agent-update.service starts this program. Use: sudo gatecontrol-agent update")
+		os.Exit(1)
+	}
+	log := logx.New(os.Stderr, slog.LevelInfo, os.Getenv("JOURNAL_STREAM") != "")
+	if err := run(log); err != nil {
+		log.Error("no update", "err", err)
+		os.Exit(1)
+	}
+}
+
+func run(log *slog.Logger) error {
+	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	defer stop()
+	if err := own(dir); err != nil {
+		return err
+	}
+	unlock, err := lock(dir)
+	if err != nil {
+		return err
+	}
+	defer unlock()
+	u := update.Host(dir, log)
+	if err := source(u); err != nil {
+		return err
+	}
+	id := os.Getenv("INVOCATION_ID")
+	u.Report = func(p update.Progress) {
+		p.Run = id
+		if err := p.Write(update.ProgressFile()); err != nil {
+			log.Warn("the progress cannot be written", "err", err)
+		}
+	}
+	if p := u.Update(ctx); p.State == update.Failed {
+		return errors.New(p.Code)
+	}
+	return nil
+}
+
+// own: the directory is root's alone. What lies in it is installed.
+func own(dir string) error {
+	fi, err := os.Lstat(dir)
+	if err != nil {
+		return err
+	}
+	st, ok := fi.Sys().(*syscall.Stat_t)
+	if !ok || !fi.IsDir() || st.Uid != 0 || fi.Mode().Perm()&0o077 != 0 {
+		return fmt.Errorf("%s does not belong to root alone", dir)
+	}
+	return nil
+}
+
+// lock: one at a time, however it was started.
+func lock(dir string) (func(), error) {
+	f, err := os.Open(dir) // #nosec G304 -- a fixed path
+	if err != nil {
+		return nil, err
+	}
+	if err := syscall.Flock(int(f.Fd()), syscall.LOCK_EX|syscall.LOCK_NB); err != nil {
+		_ = f.Close()
+		return nil, errors.New("another update is running")
+	}
+	return func() { _ = f.Close() }, nil
+}

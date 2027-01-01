@@ -12,10 +12,14 @@ LDFLAGS := -s -w -buildid= -X $(PKG)/internal/version.Version=$(VERSION)
 NFPM    ?= nfpm
 
 .PHONY: build test lint packages clean
-build: dist/amd64/gatecontrol-agent dist/arm64/gatecontrol-agent dist/arm/gatecontrol-agent
+build: $(foreach a,amd64 arm64 arm,dist/$(a)/gatecontrol-agent dist/$(a)/update)
 
 dist/%/gatecontrol-agent: $(shell find . -name '*.go' -not -path './dist/*') go.mod go.sum VERSION
 	CGO_ENABLED=0 GOOS=linux GOARCH=$* GOARM=7 go build -trimpath -ldflags '$(LDFLAGS)' -o $@ ./cmd/gatecontrol-agent
+
+# the root part of `gatecontrol-agent update` (/usr/lib/gatecontrol-agent/bin/update)
+dist/%/update: $(shell find . -name '*.go' -not -path './dist/*') go.mod go.sum VERSION internal/update/sign/trusted_root.json
+	CGO_ENABLED=0 GOOS=linux GOARCH=$* GOARM=7 go build -trimpath -ldflags '$(LDFLAGS)' -o $@ ./cmd/gatecontrol-agent-update
 
 test:
 	go test -race -count=1 ./...
@@ -26,7 +30,7 @@ lint:
 # nfpm arch names: deb amd64/arm64/armhf · archlinux/rpm get amd64/arm64 (nfpm maps them to x86_64/aarch64)
 # pkg <goarch> <nfpm arch> <packager>: stage the binary, then nfpm
 define pkg
-	mkdir -p dist/stage && cp dist/$(1)/gatecontrol-agent dist/stage/gatecontrol-agent
+	mkdir -p dist/stage && cp dist/$(1)/gatecontrol-agent dist/$(1)/update dist/stage/
 	VERSION=$(VERSION) NFPM_ARCH=$(2) $(NFPM) package -p $(3) -t dist/
 endef
 

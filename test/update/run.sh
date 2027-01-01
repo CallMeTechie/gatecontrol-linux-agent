@@ -1,0 +1,129 @@
+#!/usr/bin/env bash
+# `gatecontrol-agent update` in a real system: systemd, the real package manager, a real tunnel that the update restarts.
+#
+#   sudo test/update/run.sh <base image> <dir of packages.sh>
+#
+# Needs root, docker, go, openssl and WireGuard in the kernel. What is not real: the release page and the signature (packages.sh).
+# shellcheck disable=SC2016 # texts for the shell in the container
+set -euo pipefail
+base=$1 packages=$2
+root=$(cd "$(dirname "$0")/../.." && pwd)
+work=$(mktemp -d)
+box="gc-up-$$"
+port=$((20000 + RANDOM % 20000))
+mock='' page=''
+
+finish() {
+  rc=$?
+  if [ "$rc" -ne 0 ]; then
+    echo "--- FAILED ($base) ---"
+    cat "$work/out" 2>/dev/null || true
+    docker exec "$box" journalctl --no-pager -n 80 -u gatecontrol-agent-update -u gatecontrol-agent 2>/dev/null || true
+    tail -n 20 "$work/mock.log" "$work/page.log" || true
+  fi
+  docker rm -f "$box" >/dev/null 2>&1 || true
+  for p in $mock $page; do kill "$p" 2>/dev/null || true; done
+  ip link delete gc-boothub 2>/dev/null || true
+  rm -rf "$work"
+  exit "$rc"
+}
+trap finish EXIT
+say() { printf '\n### %s\n' "$*"; }
+fail() { echo "FAIL: $*" >&2; exit 1; }
+in_box() { docker exec "$box" "$@"; }
+sh_box() { docker exec "$box" sh -c "$1"; }
+until_ok() {
+  local n=$1 what=$2; shift 2
+  for _ in $(seq "$n"); do if "$@" >/dev/null 2>&1; then echo "ok: $what"; return 0; fi; sleep 1; done
+  fail "$what"
+}
+booted() { case $(in_box systemctl is-system-running 2>/dev/null) in running | degraded) true ;; *) false ;; esac; }
+has() { [ "$(in_box gatecontrol-agent version)" = "gatecontrol-agent $1" ]; }
+connected() { in_box gatecontrol-agent status --json | grep -q '"registered": *true' && in_box ping -c 1 -W 2 10.98.0.1; }
+# what may not change
+mine() { sh_box 'cd / && sha256sum var/lib/gatecontrol-agent/token etc/gatecontrol-agent/agent.json'; }
+# update <exit code> <what it has to say>
+update() {
+  local rc=0
+  in_box env LANG=de_DE.UTF-8 gatecontrol-agent update >"$work/out" 2>&1 || rc=$?
+  cat "$work/out"
+  [ "$rc" = "$1" ] || fail "exit code $rc, not $1"
+  grep -qF "$2" "$work/out" || fail "it does not say: $2"
+}
+
+openssl req -x509 -newkey rsa:2048 -nodes -days 2 -subj '/CN=gate.example.test' -addext 'subjectAltName=DNS:gate.example.test' \
+  -keyout "$work/key.pem" -out "$work/cert.pem" 2>/dev/null
+(cd "$root" && go build -o "$work/" ./scripts/bootmock ./scripts/releasemock)
+"$work/bootmock" ":$port" "$port" "$work/cert.pem" "$work/key.pem" >"$work/mock.log" 2>&1 & mock=$!
+"$work/releasemock" ":$((port + 1))" "$work/cert.pem" "$work/key.pem" "$packages" >"$work/page.log" 2>&1 & page=$!
+until_ok 20 'GateControl runs' grep ready "$work/mock.log"
+until_ok 20 'the release page runs' grep ready "$work/page.log"
+mkdir "$work/build"
+cp "$root"/test/setup/{Dockerfile,prepare.sh,page.sh,own-sshd.sh} "$work/build/"
+cp "$work/cert.pem" "$work/build/ca.crt"; : >"$work/build/extra-ca.crt"
+case $base in debian* | ubuntu*) kind=deb ;; fedora*) kind=rpm ;; *) kind=pkg.tar.zst ;; esac
+cp "$packages"/97.0.0/*."$kind" "$work/build/package.$kind"
+docker build -q --build-arg "BASE=$base" -t "$box" "$work/build" >/dev/null
+docker run -d --name "$box" --hostname appserver --privileged --cgroupns=private --tmpfs /run --tmpfs /run/lock --tmpfs /tmp \
+  --add-host gate.example.test:host-gateway --add-host vpn.example.test:host-gateway "$box" >/dev/null
+until_ok 90 'the computer runs' booted
+in_box sh /prepare.sh package >"$work/out" 2>&1 || fail 'the package does not install'
+sh_box "echo https://gate.example.test:$((port + 1))/r >/etc/updatetest-releases"
+
+say 'before it is set up: nobody has to connect'
+echo 97.0.0 >"$packages/latest"
+update 0 'Es gibt nichts Neues.'
+
+in_box gatecontrol-agent enroll "https://gate.example.test:$port" 7F3A-91C2-0B5D-E448 >"$work/out" 2>&1 || fail 'not enrolled'
+until_ok 60 'connected' connected
+mine >"$work/before"
+
+say 'the disk is full'
+echo 98.0.0 >"$packages/latest"
+sh_box 'mkdir -p -m 700 /var/lib/gatecontrol-agent-update && mount -t tmpfs -o size=20m,mode=700 tmpfs /var/lib/gatecontrol-agent-update'
+update 2 'Geändert wurde nichts, 97.0.0 bleibt.'
+in_box umount /var/lib/gatecontrol-agent-update
+has 97.0.0 || fail 'not 97.0.0 any more'
+
+case $kind in
+  deb) lock='perl -MFcntl -e '\''open($f, ">>", "/var/lib/dpkg/lock-frontend") or die; fcntl($f, F_SETLK, pack("s s x4 q q i x4", F_WRLCK, 0, 0, 0, 0)) or die; sleep 600'\''' ;;
+  pkg.tar.zst) lock='touch /var/lib/pacman/db.lck; sleep 600; rm /var/lib/pacman/db.lck' ;;
+  *) lock='' ;;
+esac
+if [ -n "$lock" ]; then
+  say 'somebody else is installing something'
+  docker exec -d "$box" sh -c "$lock"; sleep 2
+  update 2 'Ein anderes Programm installiert gerade etwas.'
+  has 97.0.0 || fail 'not 97.0.0 any more'
+  in_box pkill -f 'sleep 600'
+  sh_box 'rm -f /var/lib/pacman/db.lck'
+fi
+
+say 'the terminal goes away in the middle of it, and a second one watches'
+in_box timeout -s HUP 1 gatecontrol-agent update >"$work/first" 2>&1 || true
+update 0 'Fertig: 97.0.0 → 98.0.0.'
+grep -qF 'Ein Update läuft schon.' "$work/out" || fail 'it was started twice'
+has 98.0.0 || fail 'not 98.0.0'
+until_ok 30 'connected' connected
+mine | diff "$work/before" - || fail 'the sign-in or the shares changed'
+[ -z "$(in_box ls /var/lib/gatecontrol-agent-update)" ] || fail 'packages are left behind'
+
+say 'nothing newer'
+update 0 'Es gibt nichts Neues.'
+
+say 'the new version does not start: back'
+echo 99.0.0 >"$packages/latest"
+update 2 '98.0.0 läuft wieder.'
+has 98.0.0 || fail 'it did not return'
+until_ok 30 'connected' connected
+mine | diff "$work/before" - || fail 'the sign-in or the shares changed'
+in_box journalctl --no-pager -o cat -u gatecontrol-agent-update | grep -q 'this version is broken' || fail 'the reason is not where the person is sent'
+
+say 'the package is not the one that was signed'
+mv "$packages/99.0.0" "$packages/99.9.9"; mkdir "$packages/99.0.0"
+for f in "$packages"/99.9.9/*; do cp "$f" "$packages/99.0.0/"; done
+for f in "$packages"/99.0.0/*."$kind"; do printf x >>"$f"; done
+update 2 'Die Signatur ließ sich nicht bestätigen.'
+rm -r "$packages/99.0.0"; mv "$packages/99.9.9" "$packages/99.0.0"
+has 98.0.0 || fail 'it was installed'
+say "ok: $base"

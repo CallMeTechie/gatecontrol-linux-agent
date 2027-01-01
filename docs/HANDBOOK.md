@@ -6,7 +6,16 @@ SSH in GateControl's terminal (with tmux) and, when there is one, the desktop ov
 
 ## 0. All in one line
 
-With a GateControl that serves `/agent.sh` one line is enough. The dialog **Remote access › Add device › “Linux device with
+Paste this line on the computer, with the address of your GateControl:
+
+```
+wget -qO- https://gate.example.org/agent.sh | sh
+```
+
+It installs what is missing and shows a code and a QR code. Confirm it in GateControl, done. On a computer that is connected already it
+updates the agent; the sign-in and the shares stay.
+
+Rather with a code from GateControl? The dialog **Remote access › Add device › “Linux device with
 agent”** shows it with the code:
 
 ```
@@ -17,7 +26,29 @@ It installs what is missing, redeems the code and shares SSH for the account `gc
 comes from your own GateControl and names the checksum of the agent itself; an exchanged package is refused. The
 sections below describe the same steps one by one.
 
+### Update
+
+```
+sudo gatecontrol-agent update
+```
+
+It downloads the newest version, checks its signature, installs it with apt, pacman or dnf and waits until the agent runs again.
+`gatecontrol-agent update --check` only looks. Agents without this command are updated with the line above.
+
+* **The connection breaks off?** The update goes on, also when you are signed in through remote access. Run the command again to see how
+  far it is.
+* **The new version does not start**, or does not reach GateControl although the old one did: the computer returns to the one before by
+  itself.
+* **No internet, no space, a wrong signature:** nothing is changed, and the command names the reason. When another program is installing
+  something, the update waits up to five minutes.
+* **More** is in the journal: `sudo journalctl -u gatecontrol-agent-update`.
+
 ## 1. Install
+
+The line of section 0 is the easiest way.
+
+<details>
+<summary>By hand</summary>
 
 The packages are on the **[Releases](https://github.com/CallMeTechie/gatecontrol-linux-agent/releases)** page (every version, with `SHA256SUMS`).
 These commands always fetch the newest version:
@@ -31,6 +62,8 @@ These commands always fetch the newest version:
 A specific version: take the file with the version number from the releases page, e.g.
 `gatecontrol-agent_1.0.0-1_arm64.deb`. Installed version: `gatecontrol-agent --version`.
 Releases are made automatically on every merge to `main` ([RELEASE.md](RELEASE.md)).
+
+</details>
 
 The package creates the account `gatecontrol`, the directories `/etc/gatecontrol-agent` and
 `/var/lib/gatecontrol-agent`, the service `gatecontrol-agent.service` (it starts after the set-up) and the small

@@ -21,7 +21,7 @@ jobs:
       - name: golangci-lint
         uses: golangci/golangci-lint-action@v8
         with:
-          version: v2.5.0
+          version: v2.16.0
       - name: Tests (race)
         run: go test -race -count=1 ./...
       - name: The licences of everything that is built in
@@ -47,11 +47,13 @@ jobs:
         with:
           go-version-file: go.mod
       - name: Build (static)
-        run: make dist/${{ matrix.goarch }}/gatecontrol-agent
+        run: make dist/${{ matrix.goarch }}/gatecontrol-agent dist/${{ matrix.goarch }}/update
       - name: Static binary
         run: |
           file dist/${{ matrix.goarch }}/gatecontrol-agent
           file dist/${{ matrix.goarch }}/gatecontrol-agent | grep -q 'statically linked'
+          file dist/${{ matrix.goarch }}/update | grep -q 'statically linked'
+          if grep -q updatetest-releases dist/${{ matrix.goarch }}/update; then exit 1; fi   # never the one of the tests
       - name: nfpm
         run: go install github.com/goreleaser/nfpm/v2/cmd/nfpm@v2.45.0
       - name: Packages
@@ -60,7 +62,7 @@ jobs:
         run: |
           VERSION=$(cat VERSION)   # same source as the Makefile and the release workflow
           export VERSION
-          mkdir -p dist/stage && cp "dist/$GOARCH_PKG/gatecontrol-agent" dist/stage/
+          mkdir -p dist/stage && cp "dist/$GOARCH_PKG/gatecontrol-agent" "dist/$GOARCH_PKG/update" dist/stage/
           NFPM_ARCH=${{ matrix.deb }} nfpm package -p deb -t dist/
           if [ -n "${{ matrix.arch }}" ]; then
             NFPM_ARCH=${{ matrix.goarch }} nfpm package -p archlinux -t dist/
@@ -81,7 +83,7 @@ jobs:
           dpkg-deb --contents "$deb" | grep -q './usr/lib/systemd/system/gatecontrol-agent-ssh.path'
           dpkg-deb --contents "$deb" | grep -q './usr/lib/systemd/system/gatecontrol-agent-ssh.service'
           dpkg-deb --contents "$deb" | grep './usr/lib/systemd/system/gatecontrol-agent-keep-ssh.service' >/dev/null
-          for f in usr/share/licenses/gatecontrol-agent/THIRD-PARTY-LICENSES usr/lib/gatecontrol-agent/setup usr/share/applications/gatecontrol-agent-setup.desktop usr/share/polkit-1/actions/de.callmetechie.gatecontrol-agent.policy; do
+          for f in usr/lib/systemd/system/gatecontrol-agent-update.service usr/lib/gatecontrol-agent/bin/update usr/share/licenses/gatecontrol-agent/THIRD-PARTY-LICENSES usr/lib/gatecontrol-agent/setup usr/share/applications/gatecontrol-agent-setup.desktop usr/share/polkit-1/actions/de.callmetechie.gatecontrol-agent.policy; do
             dpkg-deb --contents "$deb" | grep "./$f" >/dev/null
           done
       - uses: actions/upload-artifact@v4
@@ -109,8 +111,9 @@ jobs:
       - name: systemd-analyze verify / security
         run: |
           sudo install -Dm755 /bin/true /usr/bin/gatecontrol-agent
+          sudo install -Dm755 /bin/true /usr/lib/gatecontrol-agent/bin/update
           systemd-analyze verify packaging/systemd/gatecontrol-agent.service
-          systemd-analyze verify packaging/systemd/gatecontrol-agent-ssh.service packaging/systemd/gatecontrol-agent-ssh.path packaging/systemd/gatecontrol-agent-keep-ssh.service
+          systemd-analyze verify packaging/systemd/gatecontrol-agent-ssh.service packaging/systemd/gatecontrol-agent-ssh.path packaging/systemd/gatecontrol-agent-keep-ssh.service packaging/systemd/gatecontrol-agent-update.service
           sudo cp packaging/systemd/gatecontrol-agent*.service packaging/systemd/gatecontrol-agent-ssh.path /etc/systemd/system/
           sudo systemctl daemon-reload
           systemd-analyze security gatecontrol-agent.service --no-pager || true
@@ -234,6 +237,33 @@ jobs:
             '9964e282e1d6aaf25e85107680ed4eba361c857d6ebf16d654bfb0ad51e2607e  gatecontrol-agent_x86_64.rpm' | sha256sum -c --ignore-missing
           cd "$GITHUB_WORKSPACE"
           sudo test/setup/update.sh "$BASE" dist/$PACKAGE "$RUNNER_TEMP/old/$OLD"
+
+  update-command:
+    name: gatecontrol-agent update on ${{ matrix.base }}
+    needs: lint-test
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { base: 'debian:12', kind: deb }
+          - { base: 'debian:13', kind: deb }
+          - { base: 'ubuntu:22.04', kind: deb }
+          - { base: 'ubuntu:24.04', kind: deb }
+          - { base: 'fedora:43', kind: rpm }
+          - { base: 'archlinux:latest', kind: archlinux }
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+      - run: shellcheck test/update/*.sh
+      - run: go install github.com/goreleaser/nfpm/v2/cmd/nfpm@v2.45.0
+      - run: test/update/packages.sh ${{ matrix.kind }} "$RUNNER_TEMP/releases"
+      - run: sudo modprobe wireguard
+      - name: Update, every reason not to, and the way back
+        run: sudo env "PATH=$PATH" test/update/run.sh ${{ matrix.base }} "$RUNNER_TEMP/releases"
 
   boot:
     name: Tunnel after a restart (systemd, real WireGuard)

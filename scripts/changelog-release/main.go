@@ -90,7 +90,7 @@ func main() {
 	if len(args) > 3 {
 		file = args[3]
 	}
-	current, err := os.ReadFile(file)
+	current, err := os.ReadFile(file) // #nosec G304 G703 -- a tool of the release workflow
 	if errors.Is(err, fs.ErrNotExist) {
 		fmt.Fprintf(os.Stderr, "%s not found — nothing to do\n", file)
 		return
