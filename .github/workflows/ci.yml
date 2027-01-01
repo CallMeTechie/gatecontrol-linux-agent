@@ -239,9 +239,9 @@ jobs:
           sudo test/setup/update.sh "$BASE" dist/$PACKAGE "$RUNNER_TEMP/old/$OLD"
 
   update-command:
-    name: gatecontrol-agent update on ${{ matrix.base }}
+    name: gatecontrol-agent update on ${{ matrix.base }}${{ matrix.arm && ' (arm64)' || '' }}
     needs: lint-test
-    runs-on: ubuntu-latest
+    runs-on: ${{ matrix.arm && 'ubuntu-24.04-arm' || 'ubuntu-latest' }}
     timeout-minutes: 30
     strategy:
       fail-fast: false
@@ -253,6 +253,7 @@ jobs:
           - { base: 'ubuntu:24.04', kind: deb }
           - { base: 'fedora:43', kind: rpm }
           - { base: 'archlinux:latest', kind: archlinux }
+          - { base: 'debian:12', kind: deb, arm: true } # what Raspberry Pi OS is made of
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-go@v5
