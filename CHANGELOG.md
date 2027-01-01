@@ -4,6 +4,12 @@ Releases entstehen automatisch beim Merge auf `main` (`.github/workflows/release
 `[Unreleased]` wird dabei zur Version. · Releases are made automatically on a merge to `main`; the
 `[Unreleased]` section then becomes the version.
 
+## [Unreleased]
+
+* **Claude Code verbindet sich auch dann, wenn GateControl auf demselben Rechner läuft.** Linux nahm dort die Adresse von GateControl als
+  Absender, und GateControl lehnte ab. Der Agent kommt jetzt immer von der eigenen VPN-Adresse, auch nachdem sie sich geändert hat.
+  · Claude Code connects also when GateControl runs on the same computer: the agent always comes from its own address in the VPN.
+
 ## [1.5.0] — 2026-12-31
 
 * **Am Handy bestätigen statt abtippen.** Die Einrichtungsseite zeigt jetzt einen Code und einen QR-Code. Du bestätigst in GateControl, dort

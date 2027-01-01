@@ -6,6 +6,7 @@ import (
 	"errors"
 	"net"
 	"net/http"
+	"net/netip"
 	"net/url"
 	"sync"
 	"time"
@@ -51,8 +52,10 @@ type key struct {
 }
 
 // NewHub: server is the address with the name of GateControl, hub its address in the VPN. The certificate has to be for the
-// name; the names this computer resolves are neither used nor changed.
-func NewHub(server, hub, token, fingerprint string) (*Hub, error) {
+// name; the names this computer resolves are neither used nor changed. own gives the address of this computer in the VPN as it is
+// now (not valid: not known): GateControl knows the computer by it. Without it Linux would take the address of GateControl itself as
+// the sender when both run on the same computer, and GateControl would take nobody there for the one it is.
+func NewHub(server, hub, token, fingerprint string, own func() netip.Addr) (*Hub, error) {
 	u, err := url.Parse(server)
 	if err != nil || u.Hostname() == "" {
 		return nil, errors.New("claude: the address of GateControl is not usable")
@@ -67,21 +70,53 @@ func NewHub(server, hub, token, fingerprint string) (*Hub, error) {
 			port = "443"
 		}
 	}
-	d := &net.Dialer{Timeout: 10 * time.Second, KeepAlive: 30 * time.Second}
-	tr := &http.Transport{
-		Proxy: nil, // straight into the VPN, whatever the environment says
-		DialContext: func(ctx context.Context, network, _ string) (net.Conn, error) {
-			return d.DialContext(ctx, network, net.JoinHostPort(hub, port))
-		},
-		TLSClientConfig:     &tls.Config{MinVersion: tls.VersionTLS12, ServerName: u.Hostname()},
-		TLSHandshakeTimeout: 10 * time.Second,
-		ForceAttemptHTTP2:   true,
-		IdleConnTimeout:     90 * time.Second,
-	}
+	tr := &ownAddress{own: own, config: &tls.Config{MinVersion: tls.VersionTLS12, ServerName: u.Hostname()}, to: net.JoinHostPort(hub, port)}
 	c := api.New(server, token, fingerprint)
 	stay := c.HTTP.CheckRedirect
 	c.HTTP = &http.Client{Timeout: 20 * time.Second, Transport: tr, CheckRedirect: stay}
 	return &Hub{api: c, server: c.Server, stream: &http.Client{Transport: tr, CheckRedirect: stay}, keys: map[string]*key{}, now: time.Now}, nil
+}
+
+// ownAddress connects from the address of this computer in the VPN. When that changes, the connections of before are not used again.
+type ownAddress struct {
+	own    func() netip.Addr
+	config *tls.Config
+	to     string
+
+	mu   sync.Mutex
+	from netip.Addr
+	tr   *http.Transport
+}
+
+func (o *ownAddress) RoundTrip(r *http.Request) (*http.Response, error) {
+	return o.transport().RoundTrip(r)
+}
+
+func (o *ownAddress) transport() *http.Transport {
+	from := o.own()
+	o.mu.Lock()
+	defer o.mu.Unlock()
+	if o.tr != nil && o.from == from {
+		return o.tr
+	}
+	if o.tr != nil {
+		o.tr.CloseIdleConnections() // (what still runs ends by itself)
+	}
+	d := &net.Dialer{Timeout: 10 * time.Second, KeepAlive: 30 * time.Second}
+	if from.IsValid() {
+		d.LocalAddr = net.TCPAddrFromAddrPort(netip.AddrPortFrom(from, 0))
+	}
+	o.from, o.tr = from, &http.Transport{
+		Proxy: nil, // straight into the VPN, whatever the environment says
+		DialContext: func(ctx context.Context, network, _ string) (net.Conn, error) {
+			return d.DialContext(ctx, network, o.to)
+		},
+		TLSClientConfig:     o.config.Clone(),
+		TLSHandshakeTimeout: 10 * time.Second,
+		ForceAttemptHTTP2:   true,
+		IdleConnTimeout:     90 * time.Second,
+	}
+	return o.tr
 }
 
 func (h *Hub) of(account string) *key {
