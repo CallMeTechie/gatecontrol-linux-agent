@@ -4,7 +4,7 @@ Releases entstehen automatisch beim Merge auf `main` (`.github/workflows/release
 `[Unreleased]` wird dabei zur Version. · Releases are made automatically on a merge to `main`; the
 `[Unreleased]` section then becomes the version.
 
-## [Unreleased]
+## [1.6.0] — 2027-01-01
 
 * **Aktualisieren mit einem Befehl:** `sudo gatecontrol-agent update` holt die neueste Version, prüft ihre Signatur und installiert sie mit
   apt, pacman oder dnf. Anmeldung und Freigaben bleiben. Das Update läuft weiter, wenn die Verbindung abbricht, und kehrt zur vorigen
