@@ -127,7 +127,7 @@ update 2 'Die Signatur ließ sich nicht bestätigen.'
 rm -r "$packages/99.0.0"; mv "$packages/99.9.9" "$packages/99.0.0"
 has 98.0.0 || fail 'it was installed'
 say 'the service asks: no root, no address, only a flag'
-ask() { in_box runuser -u gatecontrol -- sh -c "$1"; }
+ask() { docker exec -u gatecontrol "$box" sh -c "$1"; }
 state() { in_box cat /run/gatecontrol-agent-update/progress.json; }
 asked() { ! in_box test -e /var/lib/gatecontrol-agent/update.apply && in_box sh -c '[ "$(systemctl show -p ActiveState --value gatecontrol-agent-update.service)" = inactive ]' && state | grep -q "$1"; }
 echo 98.0.0 >"$packages/latest"
