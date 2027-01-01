@@ -3,7 +3,7 @@ Description=GateControl agent: install a newer release (root helper)
 Documentation=https://github.com/CallMeTechie/gatecontrol-linux-agent/blob/main/docs/HANDBUCH.md
 
 [Service]
-# Started by "gatecontrol-agent update". Takes nothing from anybody: it loads from the fixed releases of this project only, only
+# Started by "gatecontrol-agent update", or by gatecontrol-agent-update.path when the service asks. Takes nothing from anybody: it loads from the fixed releases of this project only, only
 # what is newer, and only what its release workflow signed. In a unit of its own it goes on when the connection breaks off.
 Type=exec
 ExecStart=/usr/lib/gatecontrol-agent/bin/update

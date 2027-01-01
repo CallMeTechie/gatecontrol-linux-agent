@@ -9,8 +9,11 @@ Releases entstehen automatisch beim Merge auf `main` (`.github/workflows/release
 * **Aktualisieren mit einem Befehl:** `sudo gatecontrol-agent update` holt die neueste Version, prüft ihre Signatur und installiert sie mit
   apt, pacman oder dnf. Anmeldung und Freigaben bleiben. Das Update läuft weiter, wenn die Verbindung abbricht, und kehrt zur vorigen
   Version zurück, wenn die neue nicht startet. `gatecontrol-agent update --check` sieht nur nach.
+* **Aktualisieren aus GateControl:** Der Knopf unter **Fernzugriff › Geräte** stößt dasselbe Update an, auf Wunsch auch automatisch in der
+  Nacht (neue Versionen nach 3 Tagen, nie während einer Sitzung). GateControl kann nur „sieh nach“ sagen, nicht, was installiert wird.
+  Braucht das Plugin Fernzugriff mit diesem Knopf.
 * Releases sind ab dieser Version signiert (GitHub-Attestierung, `docs/RELEASE.md`).
-* · `sudo gatecontrol-agent update` installs the newest version: signed, going on when the connection breaks off, and back to the version
+* · A button in GateControl does the same, at night if you like. `sudo gatecontrol-agent update` installs the newest version: signed, going on when the connection breaks off, and back to the version
   before when the new one does not start. Releases are signed from this version on.
 
 ## [1.5.0] — 2026-12-31

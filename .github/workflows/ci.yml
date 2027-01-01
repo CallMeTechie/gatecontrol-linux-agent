@@ -83,7 +83,7 @@ jobs:
           dpkg-deb --contents "$deb" | grep -q './usr/lib/systemd/system/gatecontrol-agent-ssh.path'
           dpkg-deb --contents "$deb" | grep -q './usr/lib/systemd/system/gatecontrol-agent-ssh.service'
           dpkg-deb --contents "$deb" | grep './usr/lib/systemd/system/gatecontrol-agent-keep-ssh.service' >/dev/null
-          for f in usr/lib/systemd/system/gatecontrol-agent-update.service usr/lib/gatecontrol-agent/bin/update usr/share/licenses/gatecontrol-agent/THIRD-PARTY-LICENSES usr/lib/gatecontrol-agent/setup usr/share/applications/gatecontrol-agent-setup.desktop usr/share/polkit-1/actions/de.callmetechie.gatecontrol-agent.policy; do
+          for f in usr/lib/systemd/system/gatecontrol-agent-update.service usr/lib/systemd/system/gatecontrol-agent-update.path usr/lib/gatecontrol-agent/bin/update usr/share/licenses/gatecontrol-agent/THIRD-PARTY-LICENSES usr/lib/gatecontrol-agent/setup usr/share/applications/gatecontrol-agent-setup.desktop usr/share/polkit-1/actions/de.callmetechie.gatecontrol-agent.policy; do
             dpkg-deb --contents "$deb" | grep "./$f" >/dev/null
           done
       - uses: actions/upload-artifact@v4
@@ -113,8 +113,8 @@ jobs:
           sudo install -Dm755 /bin/true /usr/bin/gatecontrol-agent
           sudo install -Dm755 /bin/true /usr/lib/gatecontrol-agent/bin/update
           systemd-analyze verify packaging/systemd/gatecontrol-agent.service
-          systemd-analyze verify packaging/systemd/gatecontrol-agent-ssh.service packaging/systemd/gatecontrol-agent-ssh.path packaging/systemd/gatecontrol-agent-keep-ssh.service packaging/systemd/gatecontrol-agent-update.service
-          sudo cp packaging/systemd/gatecontrol-agent*.service packaging/systemd/gatecontrol-agent-ssh.path /etc/systemd/system/
+          systemd-analyze verify packaging/systemd/gatecontrol-agent-ssh.service packaging/systemd/gatecontrol-agent-ssh.path packaging/systemd/gatecontrol-agent-keep-ssh.service packaging/systemd/gatecontrol-agent-update.service packaging/systemd/gatecontrol-agent-update.path
+          sudo cp packaging/systemd/gatecontrol-agent*.service packaging/systemd/gatecontrol-agent-*.path /etc/systemd/system/
           sudo systemctl daemon-reload
           systemd-analyze security gatecontrol-agent.service --no-pager || true
           systemd-analyze security gatecontrol-agent-ssh.service --no-pager || true

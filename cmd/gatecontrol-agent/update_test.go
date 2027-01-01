@@ -99,7 +99,7 @@ func TestUpdateSaysWhy(t *testing.T) {
 	// every reason has words in both languages
 	strange, _ := runUpdate(t, &unit{reports: []*update.Progress{step("", update.Failed, "?")}}, "en", 0)
 	for _, c := range []string{update.ErrOffline, update.ErrRelease, update.ErrSignature, update.ErrNoWayBack, update.ErrSpace, update.ErrReadOnly, update.ErrNotPackaged, update.ErrNotRelease,
-		update.ErrBusy, update.ErrInterrupted, update.ErrInstall, update.ErrStart, update.ErrLink, update.ErrBack, update.ErrStopped} {
+		update.ErrBusy, update.ErrInterrupted, update.ErrInstall, update.ErrStart, update.ErrLink, update.ErrBack, update.ErrTooOften, update.ErrStopped} {
 		out, code := runUpdate(t, &unit{reports: []*update.Progress{step("", update.Failed, c)}}, "en", 0)
 		if out == strange || code == 0 {
 			t.Error(c, out)

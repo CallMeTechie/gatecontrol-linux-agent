@@ -11,7 +11,9 @@ import (
 	"os"
 	"os/signal"
 	"syscall"
+	"time"
 
+	"github.com/CallMeTechie/gatecontrol-linux-agent/internal/config"
 	"github.com/CallMeTechie/gatecontrol-linux-agent/internal/logx"
 	"github.com/CallMeTechie/gatecontrol-linux-agent/internal/update"
 )
@@ -51,6 +53,20 @@ func run(log *slog.Logger) error {
 		if err := p.Write(update.ProgressFile()); err != nil {
 			log.Warn("the progress cannot be written", "err", err)
 		}
+	}
+	asked, auto, err := update.TakeOrder(config.DefaultPaths().UpdateApply())
+	if err != nil {
+		return err
+	}
+	u.Auto = auto
+	if asked && u.TooOften() {
+		u.Refuse(update.ErrTooOften)
+		// (so that systemd does not start this unit again at once)
+		select {
+		case <-ctx.Done():
+		case <-time.After(time.Minute):
+		}
+		return errors.New(update.ErrTooOften)
 	}
 	if p := u.Update(ctx); p.State == update.Failed {
 		return errors.New(p.Code)

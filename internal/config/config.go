@@ -61,6 +61,9 @@ func (p Paths) SSHAccounts() string { return filepath.Join(p.Etc, "ssh-accounts"
 // SetupFile is the rest of a set-up that was cut off after signing in (root only).
 func (p Paths) SetupFile() string { return filepath.Join(p.Etc, "setup.json") }
 
+// UpdateApply is the flag of the service for gatecontrol-agent-update.path.
+func (p Paths) UpdateApply() string { return filepath.Join(p.State, "update.apply") }
+
 // SSHKept says that an SSH server that was there is noted as wanted (root only; gatecontrol-agent-keep-ssh.service looks for it).
 func (p Paths) SSHKept() string { return filepath.Join(p.Etc, "ssh-kept") }
 
@@ -229,6 +232,10 @@ type State struct {
 	SSHSource string   `json:"sshSource,omitempty"`
 	// ShareSeq is the change of agent.json (Agent.ShareSeq) the plugin has confirmed.
 	ShareSeq int64 `json:"shareSeq,omitempty"`
+	// UpdateAsk, UpdateLook: the last orders of the plugin that were carried out; UpdateNight the day of the last nightly one.
+	UpdateAsk   string `json:"updateAsk,omitempty"`
+	UpdateLook  string `json:"updateLook,omitempty"`
+	UpdateNight string `json:"updateNight,omitempty"`
 }
 
 // ErrNotEnrolled: no token on disk.

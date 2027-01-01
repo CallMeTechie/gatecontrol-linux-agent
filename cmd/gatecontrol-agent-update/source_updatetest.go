@@ -20,9 +20,10 @@ func source(u *update.Updater) error {
 		return err
 	}
 	u.Releases = strings.TrimSpace(string(b))
+	u.List = strings.TrimSuffix(u.Releases, "/r") + "/list"
 	u.StartWait, u.LockWait = 20*time.Second, 10*time.Second
 	u.Verify = func(_ context.Context, b []byte) (*update.Signed, error) {
-		s := update.Signed{At: time.Now()}
+		s := update.Signed{At: time.Now().Add(-100 * 24 * time.Hour)}
 		return &s, json.Unmarshal(b, &s.Files)
 	}
 	return nil

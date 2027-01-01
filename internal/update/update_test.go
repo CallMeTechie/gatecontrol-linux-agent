@@ -52,6 +52,8 @@ type box struct {
 	srv     *httptest.Server
 	dir     string
 	latest  string
+	list    string
+	at      time.Time // when everything was signed
 	files   map[string]string
 	signed  map[string]map[string]string // version → what its signature names
 	sigErr  error
@@ -72,9 +74,13 @@ type box struct {
 }
 
 func newBox(t *testing.T) *box {
-	b := &box{t: t, dir: t.TempDir(), latest: "1.8.0", files: map[string]string{}, signed: map[string]map[string]string{}, tool: "dpkg-query", arch: "amd64",
+	b := &box{t: t, dir: t.TempDir(), latest: "1.8.0", at: time.Now().Add(-100 * time.Hour), files: map[string]string{}, signed: map[string]map[string]string{}, tool: "dpkg-query", arch: "amd64",
 		has: "1.7.0", runs: true, linked: true, since: time.Now(), broken: map[string]string{}, refuse: map[string]string{}, free: 1 << 30}
 	b.srv = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/list" {
+			_, _ = io.WriteString(w, b.list)
+			return
+		}
 		if r.URL.Path == "/r/latest" {
 			w.Header().Set("Location", b.srv.URL+"/r/tag/v"+b.latest)
 			w.WriteHeader(http.StatusFound)
@@ -154,12 +160,12 @@ func (b *box) run(_ context.Context, name string, args ...string) (string, error
 }
 
 func (b *box) updater() *Updater {
-	return &Updater{Installed: b.has, GOARCH: b.arch, Releases: b.srv.URL + "/r", HTTP: &http.Client{}, Dir: b.dir, Run: b.run,
+	return &Updater{Installed: b.has, GOARCH: b.arch, Releases: b.srv.URL + "/r", List: b.srv.URL + "/list", HTTP: &http.Client{}, Dir: b.dir, Run: b.run,
 		Verify: func(_ context.Context, x []byte) (*Signed, error) {
 			if b.sigErr != nil {
 				return nil, b.sigErr
 			}
-			return &Signed{Files: b.signed[string(x)], At: time.Now()}, nil
+			return &Signed{Files: b.signed[string(x)], At: b.at}, nil
 		},
 		LookPath: func(s string) (string, error) {
 			if s == b.tool || s == "apt-get" || s == "dnf" {
@@ -356,5 +362,81 @@ func TestProgressFile(t *testing.T) {
 	_ = os.WriteFile(f, b, 0o600)
 	if p, _ := ReadProgress(f); p != nil {
 		t.Error("another version is read")
+	}
+}
+
+func TestAtNight(t *testing.T) {
+	days := func(n int) string {
+		return time.Now().Add(-time.Duration(n) * 24 * time.Hour).UTC().Format(time.RFC3339)
+	}
+	night := func(b *box) Progress {
+		u := b.updater()
+		u.Auto = true
+		return u.Update(context.Background())
+	}
+	b := newBox(t)
+	b.release("1.7.5")
+	b.list = `[{"tag_name":"v1.8.0","published_at":"` + days(1) + `"},{"tag_name":"v1.7.5","published_at":"` + days(4) + `"},{"tag_name":"v1.7.4","published_at":"` + days(9) + `"},{"tag_name":"v1.9.0","draft":true,"published_at":"` + days(9) + `"},{"tag_name":"v1.9.1","prerelease":true,"published_at":"` + days(9) + `"},{"tag_name":"evil","published_at":"` + days(9) + `"}]`
+	if p := night(b); p.State != Done || b.has != "1.7.5" {
+		t.Error("the newest that is out for three days:", p, b.has)
+	}
+	// too young by its signature, whatever the list says
+	b = newBox(t)
+	b.list, b.at = `[{"tag_name":"v1.8.0","published_at":"`+days(9)+`"}]`, time.Now().Add(-time.Hour)
+	if p := night(b); p.State != Failed || p.Code != ErrRelease || b.installed() > 0 {
+		t.Error(p)
+	}
+	// what did not run here is not tried every night; by hand it is
+	b = newBox(t)
+	b.list, b.broken["1.8.0"] = `[{"tag_name":"v1.8.0","published_at":"`+days(9)+`"}]`, "start"
+	if p := night(b); p.Code != ErrStart || !p.Back {
+		t.Error(p)
+	}
+	n := b.installed()
+	if p := night(b); p.State != Nothing || b.installed() != n {
+		t.Error(p)
+	}
+	delete(b.broken, "1.8.0")
+	b.want(Done, "", "1.8.0")
+}
+
+func TestOrders(t *testing.T) {
+	f := filepath.Join(t.TempDir(), "update.apply")
+	if asked, _, err := TakeOrder(f); asked || err != nil {
+		t.Error("nobody asked")
+	}
+	secret := filepath.Join(t.TempDir(), "secret")
+	_ = os.WriteFile(secret, []byte("auto\n"), 0o600)
+	for name, x := range map[string]struct {
+		make func() error
+		auto bool
+	}{
+		"now":       {func() error { return Ask(f, false) }, false},
+		"night":     {func() error { return Ask(f, true) }, true},
+		"something": {func() error { return os.WriteFile(f, []byte("auto\nhttps://example.org/evil.deb"), 0o600) }, false},
+		"a link":    {func() error { return os.Symlink(secret, f) }, false},
+		"a folder":  {func() error { return os.MkdirAll(filepath.Join(f, "x"), 0o700) }, false},
+	} {
+		if err := x.make(); err != nil {
+			t.Fatal(err)
+		}
+		if asked, auto, err := TakeOrder(f); !asked || auto != x.auto || err != nil {
+			t.Error(name, asked, auto, err)
+		}
+		if _, err := os.Lstat(f); err == nil {
+			t.Error(name, "is still there")
+		}
+	}
+	if _, err := os.Stat(secret); err != nil {
+		t.Error("the target of the link went")
+	}
+	u := newBox(t).updater()
+	for i := 0; i < mostAsked; i++ {
+		if u.TooOften() {
+			t.Error("already after", i)
+		}
+	}
+	if !u.TooOften() {
+		t.Error("as often as it likes")
 	}
 }

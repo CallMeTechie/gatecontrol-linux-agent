@@ -217,6 +217,8 @@ func (a *app) updateReason(p *update.Progress) string {
 		return a.t(p.To+" hat sich nicht wieder mit GateControl verbunden. Grund: ", p.To+" did not connect to GateControl again. Reason: ") + updateLog + "."
 	case update.ErrBack:
 		return a.t("Auch der Weg zurück zu "+p.From+" hat nicht geklappt. Grund: ", "Returning to "+p.From+" did not work either. Reason: ") + updateLog + "."
+	case update.ErrTooOften:
+		return a.t("Es wurde zu oft nach einem Update gefragt. Warte eine Stunde.", "An update was asked for too often. Wait an hour.")
 	case update.ErrStopped:
 		return a.t("Der Rechner wird gerade heruntergefahren.", "The computer is being shut down.")
 	}

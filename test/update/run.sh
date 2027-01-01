@@ -106,7 +106,7 @@ grep -qF 'Ein Update läuft schon.' "$work/out" || fail 'it was started twice'
 has 98.0.0 || fail 'not 98.0.0'
 until_ok 30 'connected' connected
 mine | diff "$work/before" - || fail 'the sign-in or the shares changed'
-[ -z "$(in_box ls /var/lib/gatecontrol-agent-update)" ] || fail 'packages are left behind'
+! sh_box 'ls /var/lib/gatecontrol-agent-update/*gatecontrol*' >/dev/null 2>&1 || fail 'packages are left behind'
 
 say 'nothing newer'
 update 0 'Es gibt nichts Neues.'
@@ -126,4 +126,24 @@ for f in "$packages"/99.0.0/*."$kind"; do printf x >>"$f"; done
 update 2 'Die Signatur ließ sich nicht bestätigen.'
 rm -r "$packages/99.0.0"; mv "$packages/99.9.9" "$packages/99.0.0"
 has 98.0.0 || fail 'it was installed'
+say 'the service asks: no root, no address, only a flag'
+ask() { in_box runuser -u gatecontrol -- sh -c "$1"; }
+state() { in_box cat /run/gatecontrol-agent-update/progress.json; }
+asked() { ! in_box test -e /var/lib/gatecontrol-agent/update.apply && in_box sh -c '[ "$(systemctl show -p ActiveState --value gatecontrol-agent-update.service)" = inactive ]' && state | grep -q "$1"; }
+echo 98.0.0 >"$packages/latest"
+before=$(state)
+ask 'echo now >/var/lib/gatecontrol-agent/update.apply'
+until_ok 30 'it looked, and there was nothing' asked '"state":"none"'
+[ "$(state)" != "$before" ] || fail 'it did not look'
+ask 'ln -s /etc/shadow /var/lib/gatecontrol-agent/update.apply'
+sleep 2
+until_ok 30 'a link is no more than a flag' asked '"state":"none"'
+in_box test -s /etc/shadow || fail 'it followed the link'
+say 'at night only what is out long enough, and not what failed here before'
+printf '[{"tag_name":"v99.0.0","published_at":"2020-01-01T00:00:00Z"},{"tag_name":"v98.0.0","published_at":"2020-01-01T00:00:00Z"}]' >"$packages/list"
+in_box systemctl reset-failed gatecontrol-agent-update.service 2>/dev/null || true
+ask 'echo auto >/var/lib/gatecontrol-agent/update.apply'
+sleep 2
+until_ok 30 '99.0.0 is not tried again' asked '"state":"none"'
+has 98.0.0 || fail 'it was tried again'
 say "ok: $base"

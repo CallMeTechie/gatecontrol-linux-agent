@@ -63,6 +63,10 @@ contents:
     dst: /usr/lib/systemd/system/gatecontrol-agent-update.service
     file_info:
       mode: 0644
+  - src: ./packaging/systemd/gatecontrol-agent-update.path
+    dst: /usr/lib/systemd/system/gatecontrol-agent-update.path
+    file_info:
+      mode: 0644
   # the program of that service (below "bin", so that SELinux lets systemd start it)
   - src: ./dist/stage/update
     dst: /usr/lib/gatecontrol-agent/bin/update
