@@ -10,7 +10,6 @@ import (
 	"syscall"
 	"time"
 
-	"github.com/CallMeTechie/gatecontrol-linux-agent/internal/agent"
 	"github.com/CallMeTechie/gatecontrol-linux-agent/internal/config"
 	"github.com/CallMeTechie/gatecontrol-linux-agent/internal/ctl"
 	"github.com/CallMeTechie/gatecontrol-linux-agent/internal/version"
@@ -37,10 +36,10 @@ func run(ctx context.Context, name string, args ...string) (string, error) {
 	return string(out), err
 }
 
-func status(ctx context.Context) (*agent.Status, error) {
+func status(ctx context.Context) (*Service, error) {
 	ctx, cancel := context.WithTimeout(ctx, 10*time.Second)
 	defer cancel()
-	var s agent.Status
+	var s Service
 	if err := ctl.Call(ctx, config.DefaultPaths().Socket(), "status", nil, &s); err != nil {
 		return nil, err
 	}

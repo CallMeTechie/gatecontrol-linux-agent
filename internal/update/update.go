@@ -27,8 +27,6 @@ import (
 	"strings"
 	"syscall"
 	"time"
-
-	"github.com/CallMeTechie/gatecontrol-linux-agent/internal/agent"
 )
 
 // The one place releases come from.
@@ -37,10 +35,10 @@ const Releases = "https://github.com/CallMeTechie/gatecontrol-linux-agent/releas
 // Bundle is the file of a release with the signature of its packages.
 const Bundle = "gatecontrol-agent.sigstore.json"
 
-// Unit is the service that does the update, Service the agent itself.
+// Unit is the service that does the update, agentUnit the agent itself.
 const (
-	Unit    = "gatecontrol-agent-update.service"
-	Service = "gatecontrol-agent.service"
+	Unit      = "gatecontrol-agent-update.service"
+	agentUnit = "gatecontrol-agent.service"
 )
 
 const (
@@ -165,6 +163,14 @@ type Signed struct {
 	At    time.Time
 }
 
+// Service is what the agent says about itself (the part of its status that counts here).
+type Service struct {
+	Version     string    `json:"version"`
+	Since       time.Time `json:"since"`
+	Registered  bool      `json:"registered"`
+	LastContact time.Time `json:"lastContact"`
+}
+
 // Updater does one update.
 type Updater struct {
 	Installed string // the version that is installed
@@ -177,7 +183,7 @@ type Updater struct {
 	// Run runs a program of the system and returns what it printed.
 	Run      func(ctx context.Context, name string, args ...string) (string, error)
 	LookPath func(string) (string, error)
-	Status   func(context.Context) (*agent.Status, error)
+	Status   func(context.Context) (*Service, error)
 	Free     func(dir string) (free uint64, readOnly bool, err error)
 	Report   func(Progress)
 	Log      *slog.Logger
@@ -298,7 +304,7 @@ func (u *Updater) back(ctx context.Context, pm *manager, last string, before see
 
 // reason puts the last words of the service into the log of the update: that is where the person is sent.
 func (u *Updater) reason(ctx context.Context) {
-	out, err := u.Run(ctx, "journalctl", "--no-pager", "-o", "cat", "-n", "25", "-u", Service)
+	out, err := u.Run(ctx, "journalctl", "--no-pager", "-o", "cat", "-n", "25", "-u", agentUnit)
 	if err != nil {
 		return
 	}
@@ -434,7 +440,7 @@ type seen struct {
 }
 
 func (u *Updater) look(ctx context.Context) seen {
-	_, err := u.Run(ctx, "systemctl", "is-active", "--quiet", Service)
+	_, err := u.Run(ctx, "systemctl", "is-active", "--quiet", agentUnit)
 	s := seen{active: err == nil}
 	if st, err := u.Status(ctx); s.active && err == nil {
 		s.linked = st.Registered && time.Since(st.LastContact) < 3*time.Minute
@@ -463,8 +469,8 @@ func (u *Updater) healthy(ctx context.Context, v string, before seen) error {
 		return nil
 	}
 	// (the package restarts a service that runs; one that gave up in between it leaves alone)
-	_, _ = u.Run(ctx, "systemctl", "reset-failed", Service)
-	_, _ = u.Run(ctx, "systemctl", "start", "--no-block", Service)
+	_, _ = u.Run(ctx, "systemctl", "reset-failed", agentUnit)
+	_, _ = u.Run(ctx, "systemctl", "start", "--no-block", agentUnit)
 	var since time.Time
 	steady := 0
 	begin := time.Now()

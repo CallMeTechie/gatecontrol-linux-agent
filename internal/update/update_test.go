@@ -18,8 +18,6 @@ import (
 	"sync"
 	"testing"
 	"time"
-
-	"github.com/CallMeTechie/gatecontrol-linux-agent/internal/agent"
 )
 
 func TestNewer(t *testing.T) {
@@ -169,7 +167,7 @@ func (b *box) updater() *Updater {
 			}
 			return "", errors.New("no")
 		},
-		Status: func(context.Context) (*agent.Status, error) {
+		Status: func(context.Context) (*Service, error) {
 			b.mu.Lock()
 			defer b.mu.Unlock()
 			how := b.broken[b.has]
@@ -180,7 +178,7 @@ func (b *box) updater() *Updater {
 			if how == "flap" {
 				since = time.Now()
 			}
-			return &agent.Status{Version: b.has, Since: since, Registered: b.linked && how != "link", LastContact: time.Now()}, nil
+			return &Service{Version: b.has, Since: since, Registered: b.linked && how != "link", LastContact: time.Now()}, nil
 		},
 		Free:   func(string) (uint64, bool, error) { return b.free, b.readOnl, nil },
 		Report: func(p Progress) { b.steps = append(b.steps, p.Step+":"+p.State) },

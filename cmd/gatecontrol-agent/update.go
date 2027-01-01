@@ -27,7 +27,7 @@ func hostUpdating() *updating {
 	return &updating{
 		latest: func(ctx context.Context) (string, error) { return update.Latest(ctx, update.Client(), update.Releases) },
 		start: func(ctx context.Context) error {
-			_ = exec.CommandContext(ctx, "systemctl", "reset-failed", update.Unit).Run() // #nosec G204 -- a fixed unit
+			_ = exec.CommandContext(ctx, "systemctl", "reset-failed", update.Unit).Run()                           // #nosec G204 -- a fixed unit
 			out, err := exec.CommandContext(ctx, "systemctl", "start", "--no-block", update.Unit).CombinedOutput() // #nosec G204 -- see above
 			if err != nil {
 				return fmt.Errorf("systemctl: %w %s", err, out)
