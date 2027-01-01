@@ -227,7 +227,7 @@ Exit codes:
 ## 10. Claude Code
 
 If Claude Code runs on this computer, it can look things up in GateControl when you allow it. Switch the access on in
-GateControl, at the computer under **“Claude Code”**. Then run this command with exactly the account you gave there:
+GateControl at the computer, under **Settings › MCP access**. Then run this command with exactly the account you gave there:
 
 ```
 claude mcp add --scope user gatecontrol -- gatecontrol-agent mcp

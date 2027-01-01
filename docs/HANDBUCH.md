@@ -306,7 +306,7 @@ Exit-Codes der CLI: 0 ok, 1 Bedienfehler, 2 vom Server abgelehnt, 3 Netz, 4 nich
 ## 11. Claude Code
 
 Läuft Claude Code auf diesem Rechner, kann es in GateControl nachsehen, wenn du es erlaubst. Schalte den Zugang in
-GateControl beim Rechner unter **„Claude Code“** ein. Führe dann mit genau dem Konto, das du dort angibst, diesen Befehl aus:
+GateControl unter **Einstellungen › MCP-Zugang** beim Rechner ein. Führe dann mit genau dem Konto, das du dort angibst, diesen Befehl aus:
 
 ```
 claude mcp add --scope user gatecontrol -- gatecontrol-agent mcp
