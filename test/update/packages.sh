@@ -17,6 +17,6 @@ for v in 97.0.0 98.0.0 99.0.0; do
     printf '%s\n' '#!/bin/sh' "case \$1 in version) echo 'gatecontrol-agent $v' ;; run) echo 'this version is broken' >&2; exit 1 ;; esac" >dist/stage/gatecontrol-agent
   fi
   mkdir -p "$out/$v"
-  VERSION=$v NFPM_ARCH=amd64 nfpm package -p "$kind" -t "$out/$v/"
+  VERSION=$v NFPM_ARCH=$(go env GOARCH) nfpm package -p "$kind" -t "$out/$v/"
   (cd "$out/$v" && sha256sum -- gatecontrol-agent* | awk 'BEGIN { printf "{" } { printf "%s\"%s\":\"%s\"", (NR > 1 ? "," : ""), $2, $1 } END { print "}" }' >sig && mv sig gatecontrol-agent.sigstore.json)
 done
